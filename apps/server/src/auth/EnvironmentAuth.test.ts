@@ -460,8 +460,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         expect(paired.expires_in).toBe(60 * 60);
         const { sessionId } = yield* sessions.verify(paired.access_token);
         const pairedAt = (yield* DateTime.now).epochMilliseconds;
-        // Listed for the whole renewal window, so an idle device can still be revoked.
-        expect(yield* sessionExpiry(sessionId)).toBe(pairedAt + 30 * 24 * 60 * 60 * 1000);
+        const tenYears = 10 * 365 * 24 * 60 * 60 * 1000; // fork:paired-session-ttl
+        // fork:paired-session-ttl: listed for the whole 10-year window, so an idle device can
+        // still be revoked.
+        expect(yield* sessionExpiry(sessionId)).toBe(pairedAt + tenYears);
 
         yield* TestClock.adjust("20 days");
         const replay = new EnvironmentAuth.ServerAuthInvalidCredentialError({
@@ -471,7 +473,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           .renewAccessToken(paired.access_token, key.thumbprint, Effect.fail(replay))
           .pipe(Effect.flip);
         expect(rejected).toBe(replay);
-        expect(yield* sessionExpiry(sessionId)).toBe(pairedAt + 30 * 24 * 60 * 60 * 1000);
+        // fork:paired-session-ttl
+        expect(yield* sessionExpiry(sessionId)).toBe(pairedAt + tenYears);
 
         const renewed = yield* serverAuth.renewAccessToken(
           paired.access_token,
@@ -481,7 +484,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         expect(renewed.scope).toBe("orchestration:read");
         const verified = yield* sessions.verify(renewed.access_token);
         expect(verified.sessionId).toBe(sessionId);
-        expect(yield* sessionExpiry(sessionId)).toBe(pairedAt + 50 * 24 * 60 * 60 * 1000);
+        // fork:paired-session-ttl
+        expect(yield* sessionExpiry(sessionId)).toBe(
+          pairedAt + 20 * 24 * 60 * 60 * 1000 + tenYears,
+        );
 
         const refused = (token: string, thumbprint: string) =>
           serverAuth
@@ -522,10 +528,18 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           "ServerAuthInvalidCredentialError",
         );
 
-        // Idle past the window, the device pairs again.
+        // fork:paired-session-ttl: idle past the 10-year window, the device pairs again.
         const idle = yield* pair(key.thumbprint);
+        const { sessionId: idleSessionId } = yield* sessions.verify(idle.access_token);
         yield* TestClock.adjust("31 days");
-        expect(yield* refused(idle.access_token, key.thumbprint)).toBe(
+        const renewedIdle = yield* serverAuth.renewAccessToken(
+          idle.access_token,
+          key.thumbprint,
+          Effect.void,
+        );
+        expect((yield* sessions.verify(renewedIdle.access_token)).sessionId).toBe(idleSessionId);
+        yield* TestClock.adjust("3651 days");
+        expect(yield* refused(renewedIdle.access_token, key.thumbprint)).toBe(
           "ServerAuthInvalidCredentialError",
         );
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
@@ -741,7 +755,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
     );
 
     // fork:paired-session-ttl
-    it.effect("gives only bearer pairings of one-time codes a 10-year session", () =>
+    it.effect("gives only pairings of one-time codes a 10-year session", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
         const code = (
@@ -795,8 +809,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         );
         const tenYearsHours = 10 * 365 * 24;
         expect(lifetimeHours.paired).toBe(tenYearsHours);
+        expect(lifetimeHours["paired with DPoP"]).toBe(tenYearsHours);
         for (const label of [
-          "paired with DPoP",
           "connect",
           "startup",
           "desktop bootstrap",
