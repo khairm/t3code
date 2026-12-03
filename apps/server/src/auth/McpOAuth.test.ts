@@ -59,6 +59,7 @@ const notLinked: EnvironmentCloudLinkStateResult = {
 const makeLayerRoutes = (
   capture: (auth: EnvironmentAuth.EnvironmentAuth["Service"]) => void,
   linkState: EnvironmentCloudLinkStateResult,
+  clock: Clock.Clock | undefined,
 ) =>
   Layer.mergeAll(
     Layer.effectDiscard(
@@ -88,7 +89,19 @@ const makeLayerRoutes = (
       ),
     ),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provideMerge(clock ? Layer.succeed(Clock.Clock, clock) : Layer.empty), // fork:mcp-oauth-session-ttl
   );
+
+// fork:mcp-oauth-session-ttl: wall time stays at nowMs so a token's expires_in is exact.
+const fixedClock = (live: Clock.Clock, nowMs: number): Clock.Clock => ({
+  currentTimeMillisUnsafe: () => nowMs,
+  currentTimeMillis: Effect.succeed(nowMs),
+  currentTimeNanosUnsafe: () => BigInt(nowMs) * 1_000_000n,
+  currentTimeNanos: Effect.succeed(BigInt(nowMs) * 1_000_000n),
+  monotonicTimeNanosUnsafe: () => live.monotonicTimeNanosUnsafe(),
+  monotonicTimeNanos: live.monotonicTimeNanos,
+  sleep: (duration) => live.sleep(duration),
+});
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const ORIGIN = "https://box.example.ts.net";
@@ -112,14 +125,19 @@ type Handler = (request: Request) => Effect.Effect<Response>;
 const withRoutes = <A, E>(
   use: (handler: Handler, auth: EnvironmentAuth.EnvironmentAuth["Service"]) => Effect.Effect<A, E>,
   linkState = notLinked,
+  clock?: Clock.Clock,
 ) =>
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
     const context = Context.make(SecureRandom.SecureRandom, random);
     let routerAuth: EnvironmentAuth.EnvironmentAuth["Service"] | undefined;
-    const layerRoutes = makeLayerRoutes((auth) => {
-      routerAuth = auth;
-    }, linkState);
+    const layerRoutes = makeLayerRoutes(
+      (auth) => {
+        routerAuth = auth;
+      },
+      linkState,
+      clock,
+    );
     return yield* Effect.acquireUseRelease(
       Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
       (web) =>
@@ -131,6 +149,12 @@ const withRoutes = <A, E>(
       (web) => Effect.promise(() => web.dispose()),
     );
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+// fork:mcp-oauth-session-ttl
+const withRoutesAtFixedTime = <A, E>(use: Parameters<typeof withRoutes<A, E>>[0]) =>
+  Clock.clockWith((live) =>
+    withRoutes(use, notLinked, fixedClock(live, live.currentTimeMillisUnsafe())),
+  );
 
 const json = <A>(response: Response) => Effect.promise(() => response.json() as Promise<A>);
 
@@ -349,7 +373,7 @@ it.effect("registers loopback and https clients and never redirects for an unver
 );
 
 it.live("signs in with a pairing code and issues a token only /mcp accepts", () =>
-  withRoutes((handler, auth) =>
+  withRoutesAtFixedTime((handler, auth) =>
     Effect.gen(function* () {
       const clientId = yield* registeredClientId(handler);
       const pairing = yield* auth.issuePairingCredential();
@@ -394,8 +418,10 @@ it.live("signs in with a pairing code and issues a token only /mcp accepts", () 
       const token = (yield* json<unknown>(tokenResponse)) as {
         access_token: string;
         scope: string;
+        expires_in: number;
       };
       expect(token.scope).toBe("orchestration:read orchestration:operate");
+      expect(token.expires_in).toBe(10 * 365 * 24 * 3600); // fork:mcp-oauth-session-ttl
 
       expect((yield* exchange(verifier)).status).toBe(400);
 

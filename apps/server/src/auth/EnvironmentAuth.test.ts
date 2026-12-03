@@ -755,7 +755,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
     );
 
     // fork:paired-session-ttl
-    it.effect("gives only pairings of one-time codes a 10-year session", () =>
+    it.effect("gives paired devices 10 years, peer links and `t3 thread` 30 days", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
         const code = (
@@ -794,6 +794,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           access: "read-only",
           peerLink: true,
           client: requestMetadata,
+          approvedAtRevocationCount: 0, // fork:mcp-oauth-session-ttl
+        });
+        // fork:mcp-oauth-session-ttl
+        yield* serverAuth.issueMcpClientSession({
+          label: "thread cli",
+          access: "read-only",
+          peerLink: false,
+          client: requestMetadata,
         });
         yield* serverAuth.issueSession({
           label: "cli",
@@ -810,13 +818,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         const tenYearsHours = 10 * 365 * 24;
         expect(lifetimeHours.paired).toBe(tenYearsHours);
         expect(lifetimeHours["paired with DPoP"]).toBe(tenYearsHours);
+        // fork:mcp-oauth-session-ttl
+        expect(lifetimeHours["peer link"]).toBe(30 * 24);
+        expect(lifetimeHours["thread cli"]).toBe(30 * 24);
         for (const label of [
           "connect",
           "startup",
           "desktop bootstrap",
           "reusable dev",
           "browser",
-          "peer link",
           "cli",
         ]) {
           expect(lifetimeHours[label], label).toBeLessThan(tenYearsHours);
