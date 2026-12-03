@@ -86,6 +86,8 @@ export interface IssuedBearerSession {
 // MCP client tokens are restricted to /mcp; HTTP API and WebSocket RPC would bypass their access cap.
 const MCP_CLIENT_SUBJECT = "mcp-client";
 const MCP_CLIENT_SESSION_TTL = Duration.days(30);
+// fork:mcp-oauth-session-ttl: an MCP client signed in through OAuth (not a peer link) lasts 10 years.
+const MCP_OAUTH_CLIENT_SESSION_TTL = Duration.days(10 * 365);
 // A peer link's session moves back out to its full lifetime when a call finds it this far
 // short, so a used link never expires and a busy one writes at most once per step.
 const PEER_LINK_RENEWAL_STEP = Duration.days(1);
@@ -1721,7 +1723,11 @@ export const make = Effect.gen(function* () {
         subject: MCP_CLIENT_SUBJECT,
         method: "bearer-access-token",
         scopes: mcpClientScopes(input.access),
-        ttl: MCP_CLIENT_SESSION_TTL,
+        // fork:mcp-oauth-session-ttl: only the OAuth exchange passes approvedAtRevocationCount.
+        ttl:
+          input.approvedAtRevocationCount !== undefined && !input.peerLink
+            ? MCP_OAUTH_CLIENT_SESSION_TTL
+            : MCP_CLIENT_SESSION_TTL,
         ...(input.access === "read-only" ? {} : { runtimeModeCeiling: input.access }),
         peerLink: input.peerLink,
         client: { ...input.client, label: input.label, deviceType: "bot" },

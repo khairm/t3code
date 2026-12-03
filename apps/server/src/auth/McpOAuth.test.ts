@@ -394,8 +394,13 @@ it.live("signs in with a pairing code and issues a token only /mcp accepts", () 
       const token = (yield* json<unknown>(tokenResponse)) as {
         access_token: string;
         scope: string;
+        expires_in: number;
       };
       expect(token.scope).toBe("orchestration:read orchestration:operate");
+      // fork:mcp-oauth-session-ttl
+      const tenYearsSeconds = 10 * 365 * 24 * 3600;
+      expect(token.expires_in).toBeGreaterThanOrEqual(tenYearsSeconds - 60);
+      expect(token.expires_in).toBeLessThanOrEqual(tenYearsSeconds);
 
       expect((yield* exchange(verifier)).status).toBe(400);
 
