@@ -755,7 +755,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
     );
 
     // fork:paired-session-ttl
-    it.effect("gives only pairings of one-time codes a 10-year session", () =>
+    it.effect("gives paired devices 10 years, peer links and `t3 thread` 30 days", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
         const code = (
