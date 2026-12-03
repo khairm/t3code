@@ -94,7 +94,7 @@ const PEER_LINK_RENEWAL_STEP = Duration.days(1);
 // signed in 10 years instead of 30 days.
 const PAIRED_SESSION_TTL = Duration.days(10 * 365);
 // A device pairing with its DPoP key renews the session itself, so the token can be short and
-// the device stays signed in while used.
+// the device stays signed in while used. One idle for the whole window pairs again.
 const RENEWABLE_ACCESS_TOKEN_TTL = Duration.hours(1);
 const RENEWABLE_SESSION_WINDOW = PAIRED_SESSION_TTL;
 const PAIRING_LINK_SUBJECT = "one-time-token";
