@@ -90,10 +90,13 @@ const MCP_CLIENT_SESSION_TTL = Duration.days(30);
 // short, so a used link never expires and a busy one writes at most once per step.
 const PEER_LINK_RENEWAL_STEP = Duration.days(1);
 
+// fork:paired-session-ttl: a device paired through a one-time code, bearer or DPoP, stays
+// signed in 10 years instead of 30 days.
+const PAIRED_SESSION_TTL = Duration.days(10 * 365);
 // A device pairing with its DPoP key renews the session itself, so the token can be short and
 // the device stays signed in while used. One idle for the whole window pairs again.
 const RENEWABLE_ACCESS_TOKEN_TTL = Duration.hours(1);
-const RENEWABLE_SESSION_WINDOW = Duration.days(30);
+const RENEWABLE_SESSION_WINDOW = PAIRED_SESSION_TTL;
 const PAIRING_LINK_SUBJECT = "one-time-token";
 
 export interface McpClientSession {
@@ -1185,7 +1188,7 @@ export const make = Effect.gen(function* () {
                         ttl: renewable ? RENEWABLE_ACCESS_TOKEN_TTL : Duration.hours(1),
                       }
                     : grant.method === "one-time-token" && grant.subject === PAIRING_LINK_SUBJECT
-                      ? { ttl: Duration.days(10 * 365) }
+                      ? { ttl: PAIRED_SESSION_TTL }
                       : {}),
                   ...(renewable ? { renewalWindow: RENEWABLE_SESSION_WINDOW } : {}),
                   replaceActiveForSubjectAndMethod: grant.method === "desktop-bootstrap",
