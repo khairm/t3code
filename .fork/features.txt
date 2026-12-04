@@ -5,3 +5,4 @@ fork:mcp-oauth-session-ttl apps/server/src/auth/EnvironmentAuth.ts
 fork:mcp-oauth-session-ttl apps/server/src/auth/EnvironmentAuth.test.ts
 fork:mcp-oauth-session-ttl apps/server/src/auth/McpOAuth.test.ts
 fork:mcp-oauth-session-ttl docs/user/outside-agents.md
+fork:knip-script-entries knip.jsonc
