@@ -127,6 +127,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { requireVisibleModel } from "./agentModelSelection.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
@@ -354,14 +355,14 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
  * small official catalogs, so all their current models are listed.
  */
 const FULL_CATALOG_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent", "muse"]);
-const LISTED_MODEL_LIMIT = 8;
+export const LISTED_MODEL_LIMIT = 8;
 
 type ModelPreferences =
   | { readonly hiddenModels: ReadonlyArray<string>; readonly modelOrder: ReadonlyArray<string> }
   | undefined;
 
 /** The models the user has not hidden, in their chosen order. */
-function visibleModels(provider: ServerProvider, preferences: ModelPreferences) {
+export function visibleModels(provider: ServerProvider, preferences: ModelPreferences) {
   const order = preferences?.modelOrder ?? [];
   const rank = new Map(order.map((slug, index) => [slug, index]));
   const rankOf = (model: ServerProviderModel) => rank.get(model.slug) ?? order.length;
@@ -449,14 +450,14 @@ function capabilityModelOption(descriptor: ProviderOptionDescriptor): Orchestrat
 
 const ACP_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 
-const advertisedModel = (provider: ServerProvider, model: string) =>
+export const advertisedModel = (provider: ServerProvider, model: string) =>
   provider.models.find((candidate) => candidate.slug === model) ??
   provider.models.find((candidate) =>
     candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
   );
 
 /** Antigravity 1.3 IDs append the thinking level (`gemini-3.8-flash-high`); the agent still accepts them. */
-function antigravitySuffixedModel(provider: ServerProvider, model: string) {
+export function antigravitySuffixedModel(provider: ServerProvider, model: string) {
   if (provider.driver !== "antigravity" || advertisedModel(provider, model)) return;
   const separator = model.lastIndexOf("-");
   if (separator === -1) return;
@@ -1562,6 +1563,18 @@ const make = Effect.gen(function* () {
     return selection;
   });
   const secretRequests = yield* SecretRequests.SecretRequests;
+  // fork:block-hidden-models
+  const requireVisibleScheduledModel = Effect.fn(
+    "OrchestratorMcpService.requireVisibleScheduledModel",
+  )(function* (selection: ModelSelection) {
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+    );
+    const provider = (yield* providerRegistry.getProviders).find(
+      (candidate) => candidate.instanceId === selection.instanceId,
+    );
+    yield* requireVisibleModel(settings, selection, provider);
+  });
 
   const requireCapability = (scope: McpInvocationScope) =>
     scope.capabilities.has("orchestration")
@@ -1880,7 +1893,7 @@ const make = Effect.gen(function* () {
 
   /**
    * The user's top starred model on this instance, else their top visible model. With every model
-   * hidden it falls back to the provider's first model, as before, rather than refusing the call.
+   * hidden it falls back to the provider's first model, which the hidden check then refuses.
    */
   const instanceDefaultModel = Effect.fn("OrchestratorMcpService.instanceDefaultModel")(function* (
     provider: ServerProvider,
@@ -2002,6 +2015,13 @@ const make = Effect.gen(function* () {
         "model_unavailable",
         `Provider ${instanceId} has no model available for inheritance.`,
       );
+    }
+    // fork:block-hidden-models: explicit, inherited and default models alike; replays start no work.
+    if (input.skipProjectEnablementFilter !== true) {
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+      );
+      yield* requireVisibleModel(settings, { instanceId, model }, provider);
     }
     const optionCatalogModel =
       requestedModel === undefined
@@ -2704,6 +2724,7 @@ const make = Effect.gen(function* () {
       }
       const modelSelection =
         parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project));
+      yield* requireVisibleScheduledModel(modelSelection); // fork:block-hidden-models
       const derivedTitle = promptTitle(input.prompt);
       const title =
         firstLineTitle(input.title) ?? (derivedTitle.length > 0 ? derivedTitle : "Scheduled task");
@@ -2854,6 +2875,23 @@ const make = Effect.gen(function* () {
           createdBy: existing.createdBy,
           creationSource: existing.creationSource,
         };
+        // fork:block-hidden-models: enabling or rebinding checks the model its runs will use.
+        if (
+          upsertInput.enabled &&
+          ((input.enabled === true && !existing.enabled) || threadId !== existing.threadId)
+        ) {
+          const bound =
+            threadId === null
+              ? null
+              : yield* threadManagement
+                  .getThreadShell(threadId)
+                  .pipe(Effect.mapError(threadManagementFailure));
+          yield* requireVisibleScheduledModel(
+            bound === null || bound.deletedAt !== null
+              ? existing.modelSelection
+              : bound.modelSelection,
+          );
+        }
         const { task } = yield* scheduledTasks
           .upsert(upsertInput)
           .pipe(

@@ -85,6 +85,9 @@ const layerThreadToolkit = McpHttpServer.layerThreadToolkit.pipe(
   Layer.provide(
     Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
   ),
+  // fork:block-hidden-models: t3_thread_configure and t3_thread_transfer check the model.
+  Layer.provide(ServerSettings.layerTest()),
+  Layer.provide(Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone })),
 );
 
 const threadId = ThreadId.make("mcp-core-thread");
