@@ -569,7 +569,9 @@ const launchesThread = McpToolAccess.startsThreads(
           message:
             "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
         });
-      if (!replaying) yield* checkVisibleModel(modelSelection); // fork:block-hidden-models
+      // fork:block-hidden-models: an explicit selection was checked above.
+      if (!replaying && input.modelSelection === undefined)
+        yield* checkVisibleModel(modelSelection);
       let startedRuntimeMode =
         projectDefaults !== undefined && input.runtimeMode === undefined
           ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(

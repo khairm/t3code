@@ -7269,6 +7269,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly notification?: OrchestrationV2ConversationMessage["notification"];
     readonly forceRestart: boolean;
   }) {
+    // fork:block-hidden-models: a user's steer applies its model to the live turn, never passing run start.
+    if (
+      input.delegatedCompletion === undefined &&
+      input.notification === undefined &&
+      isModelHidden(
+        yield* serverSettings.getSettings.pipe(Effect.orDie),
+        input.modelSelection.instanceId,
+        input.modelSelection.model,
+      )
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: input.command.commandId,
+        commandType: input.command.type,
+        cause: `${input.modelSelection.model} is no longer allowed. Pick another model.`,
+      });
+    }
     const targetRun = input.projection.runs.find((candidate) => candidate.id === input.targetRunId);
     if (targetRun === undefined) {
       return yield* new OrchestratorDispatchError({
@@ -13507,20 +13523,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const emitEvent = emit(events, command);
     // A scheduled delivery steers on the thread's current pick, so /goal must suit that provider.
     const modelSelection = queuedRunModelSelection(projection, queuedRun);
-    // fork:block-hidden-models: a steer applies its model to the live turn, never passing run start.
-    if (
-      isModelHidden(
-        yield* serverSettings.getSettings.pipe(Effect.orDie),
-        modelSelection.instanceId,
-        modelSelection.model,
-      )
-    ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `${modelSelection.model} is no longer allowed. Pick another model.`,
-      });
-    }
     const parsedGoalCommand = parseGoalCommand(queuedMessage);
     const goalCommand =
       parsedGoalCommand === null ||

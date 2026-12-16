@@ -219,7 +219,11 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
     }),
   ]),
   // fork:block-hidden-models
-  dependencies: [...commandTool.dependencies, ServerSettings.ServerSettingsService],
+  dependencies: [
+    ...commandTool.dependencies,
+    ProviderRegistry.ProviderRegistry,
+    ServerSettings.ServerSettingsService,
+  ],
 }).annotate(Tool.Destructive, true);
 
 const ThreadSearchTool = Tool.make("t3_thread_search", {

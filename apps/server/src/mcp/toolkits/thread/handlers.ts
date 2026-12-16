@@ -23,11 +23,7 @@ import {
   readThread,
   unavailable,
 } from "../../threadAccess.ts";
-import {
-  readAgentSettings,
-  requireVisibleModel,
-  validateAgentModelSelection,
-} from "../../agentModelSelection.ts";
+import { checkVisibleModel, validateAgentModelSelection } from "../../agentModelSelection.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -289,7 +285,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             return { sequence: result.sequence, targetThreadId };
           }
           // fork:block-hidden-models: a fork runs on its source's model.
-          yield* requireVisibleModel(yield* readAgentSettings, projection.thread.modelSelection);
+          yield* checkVisibleModel(projection.thread.modelSelection);
           const targetThreadId = ThreadId.make(`${commandId}:fork`);
           const title = firstLineTitle(input.title);
           const result = yield* threads

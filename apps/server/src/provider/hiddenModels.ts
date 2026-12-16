@@ -13,7 +13,7 @@ type HiddenModelSettings = Pick<ServerSettings, "providerInstances" | "providerM
 const CLAUDE_DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
 
 /** The slug `model` runs as, from the bundled catalogs only; a default instance's id is its driver. */
-export const staticModelSlug = (
+const staticModelSlug = (
   settings: HiddenModelSettings,
   instanceId: ProviderInstanceId,
   model: string,

@@ -127,7 +127,11 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import { requireVisibleModel } from "./agentModelSelection.ts";
+import {
+  checkVisibleModel,
+  readAgentSettings,
+  requireVisibleModel,
+} from "./agentModelSelection.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
@@ -1564,17 +1568,11 @@ const make = Effect.gen(function* () {
   });
   const secretRequests = yield* SecretRequests.SecretRequests;
   // fork:block-hidden-models
-  const requireVisibleScheduledModel = Effect.fn(
-    "OrchestratorMcpService.requireVisibleScheduledModel",
-  )(function* (selection: ModelSelection) {
-    const settings = yield* serverSettings.getSettings.pipe(
-      Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+  const requireVisible = (selection: ModelSelection) =>
+    checkVisibleModel(selection).pipe(
+      Effect.provideService(ServerSettings.ServerSettingsService, serverSettings),
+      Effect.provideService(ProviderRegistry.ProviderRegistry, providerRegistry),
     );
-    const provider = (yield* providerRegistry.getProviders).find(
-      (candidate) => candidate.instanceId === selection.instanceId,
-    );
-    yield* requireVisibleModel(settings, selection, provider);
-  });
 
   const requireCapability = (scope: McpInvocationScope) =>
     scope.capabilities.has("orchestration")
@@ -2018,10 +2016,12 @@ const make = Effect.gen(function* () {
     }
     // fork:block-hidden-models: explicit, inherited and default models alike; replays start no work.
     if (input.skipProjectEnablementFilter !== true) {
-      const settings = yield* serverSettings.getSettings.pipe(
-        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+      yield* readAgentSettings.pipe(
+        Effect.provideService(ServerSettings.ServerSettingsService, serverSettings),
+        Effect.flatMap((settings) =>
+          requireVisibleModel(settings, { instanceId, model }, provider),
+        ),
       );
-      yield* requireVisibleModel(settings, { instanceId, model }, provider);
     }
     const optionCatalogModel =
       requestedModel === undefined
@@ -2724,7 +2724,7 @@ const make = Effect.gen(function* () {
       }
       const modelSelection =
         parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project));
-      yield* requireVisibleScheduledModel(modelSelection); // fork:block-hidden-models
+      yield* requireVisible(modelSelection); // fork:block-hidden-models
       const derivedTitle = promptTitle(input.prompt);
       const title =
         firstLineTitle(input.title) ?? (derivedTitle.length > 0 ? derivedTitle : "Scheduled task");
@@ -2876,17 +2876,14 @@ const make = Effect.gen(function* () {
           creationSource: existing.creationSource,
         };
         // fork:block-hidden-models: enabling or rebinding checks the model its runs will use.
-        if (
-          upsertInput.enabled &&
-          ((input.enabled === true && !existing.enabled) || threadId !== existing.threadId)
-        ) {
+        if (upsertInput.enabled && (!existing.enabled || threadId !== existing.threadId)) {
           const bound =
             threadId === null
               ? null
               : yield* threadManagement
                   .getThreadShell(threadId)
                   .pipe(Effect.mapError(threadManagementFailure));
-          yield* requireVisibleScheduledModel(
+          yield* requireVisible(
             bound === null || bound.deletedAt !== null
               ? existing.modelSelection
               : bound.modelSelection,
