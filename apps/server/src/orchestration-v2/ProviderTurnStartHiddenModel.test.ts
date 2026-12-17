@@ -44,7 +44,16 @@ import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 
 const instanceId = ProviderInstanceId.make("claudeAgent");
 const hiddenSettings = {
-  providerModelPreferences: { [instanceId]: { hiddenModels: ["claude-fable-5-1"] } },
+  providerInstances: {
+    [instanceId]: {
+      driver: ProviderDriverKind.make("claudeAgent"),
+      config: { allowedModels: ["claude-opus-5-5"] },
+    },
+    antigravity: {
+      driver: ProviderDriverKind.make("antigravity"),
+      config: { allowedModels: ["gemini-3.8-flash"] },
+    },
+  },
 };
 
 const layerFor = (
@@ -68,7 +77,14 @@ const layerFor = (
     ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
     ProviderReplayHarness.layerWithRegistry(
       { name: "hidden-model-turn-start" },
-      ProviderAdapterRegistry.layerFromAdapters([adapter]),
+      ProviderAdapterRegistry.layerFromAdapters([
+        adapter,
+        {
+          ...adapter,
+          instanceId: ProviderInstanceId.make("antigravity"),
+          driver: ProviderDriverKind.make("antigravity"),
+        },
+      ]),
       { databaseLayer: layerDatabase, runEffectWorker: false },
     ),
   );
@@ -117,7 +133,7 @@ const layerFor = (
   return { layer, sessionsOpened: () => sessionsOpened };
 };
 
-const startingRun = (model: string) =>
+const startingRun = (model: string, selectedInstance = instanceId) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -128,7 +144,7 @@ const startingRun = (model: string) =>
       threadId,
       projectId: ProjectId.make("project:hidden-model"),
       title: "Hidden model",
-      modelSelection: { instanceId, model },
+      modelSelection: { instanceId: selectedInstance, model },
       runtimeMode: "full-access",
       interactionMode: "default",
       branch: null,
@@ -153,14 +169,17 @@ const startingRun = (model: string) =>
     return { threadId, runId: run.id };
   });
 
-it.effect.each(["claude-fable-5-1", "fable-5.1"])(
+it.effect.each(["claude-fable-5-1", "fable-5.1", "gemini-3.8-flash-high"])(
   "a run on hidden %s fails as not allowed without a provider session",
   (model) => {
     const test = layerFor(ServerSettings.layerTest(hiddenSettings));
     return Effect.gen(function* () {
       const turnStart = yield* ProviderTurnStartService.ProviderTurnStartServiceV2;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
-      const { threadId, runId } = yield* startingRun(model);
+      const { threadId, runId } = yield* startingRun(
+        model,
+        model.startsWith("gemini") ? ProviderInstanceId.make("antigravity") : instanceId,
+      );
 
       yield* turnStart.start({ threadId, runId, willRetry: true });
 

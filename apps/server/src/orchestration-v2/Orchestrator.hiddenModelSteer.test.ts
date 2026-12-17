@@ -50,7 +50,9 @@ const layerTest = Layer.mergeAll(
       databaseLayer: layerDatabase,
       runEffectWorker: false,
       settings: {
-        providerModelPreferences: { [instanceId]: { hiddenModels: [hiddenSelection.model] } },
+        providerInstances: {
+          [instanceId]: { driver, config: { allowedModels: [liveSelection.model] } },
+        },
       },
     },
   ),

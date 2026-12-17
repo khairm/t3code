@@ -24,3 +24,4 @@ fork:block-hidden-models apps/server/src/orchestration-v2/ProviderTurnStartServi
 fork:block-hidden-models apps/server/src/orchestration-v2/ProviderTurnStartHiddenModel.test.ts
 fork:block-hidden-models apps/server/src/orchestration-v2/ThreadImportService.ts
 fork:block-hidden-models apps/server/src/orchestration-v2/ThreadImportHiddenModel.test.ts
+fork:block-hidden-models apps/server/src/ws.ts

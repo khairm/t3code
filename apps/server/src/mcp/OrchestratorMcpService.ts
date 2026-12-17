@@ -134,6 +134,7 @@ import {
   requireVisibleModel,
   scheduledTaskRunModel,
 } from "./agentModelSelection.ts";
+import { advertisedClaudeBase, capabilityProviders } from "../provider/hiddenModels.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
@@ -467,7 +468,8 @@ const advertisedModel = (provider: ServerProvider, model: string) =>
   provider.models.find((candidate) => candidate.slug === model) ??
   provider.models.find((candidate) =>
     candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
-  );
+  ) ??
+  advertisedClaudeBase(provider, model); // fork:block-hidden-models
 
 /** Antigravity 1.3 IDs append the thinking level (`gemini-3.8-flash-high`); the agent still accepts them. */
 function antigravitySuffixedModel(provider: ServerProvider, model: string) {
@@ -3217,10 +3219,11 @@ const make = Effect.gen(function* () {
           );
         }
       }
-      const providers = withWorkspaceModels(
+      const workspaceProviders = withWorkspaceModels(
         toScan.length > 0 ? yield* loadProviders : machineProviders,
         cwd,
       );
+      const providers = capabilityProviders(settings, workspaceProviders); // fork:block-hidden-models
       const inherited = parent?.thread.modelSelection;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
@@ -4463,4 +4466,4 @@ export const layer: Layer.Layer<
 > = Layer.effect(OrchestratorMcpService, make);
 
 // fork:block-hidden-models: for agentModelSelection.ts.
-export { advertisedModel, antigravitySuffixedModel, LISTED_MODEL_LIMIT, visibleModels };
+export { advertisedModel, antigravitySuffixedModel };

@@ -39,6 +39,7 @@ import { ProjectToolkit } from "./project/tools.ts";
 import * as ThreadHandlers from "./thread/handlers.ts";
 import { ThreadToolkit } from "./thread/tools.ts";
 
+const claude = ProviderInstanceId.make("claudeAgent");
 const codexA = ProviderInstanceId.make("codex");
 const codexB = ProviderInstanceId.make("codex-b");
 const antigravity = ProviderInstanceId.make("antigravity");
@@ -103,6 +104,10 @@ const providers = (folderCwd?: string): ReadonlyArray<ServerProvider> => [
     [effortModel("gpt-5.4"), effortModel("gpt-hidden")],
     folderCwd === undefined ? undefined : folderSnapshots(folderCwd),
   ),
+  provider(claude, "claudeAgent", [
+    effortModel("claude-opus-5-5"),
+    effortModel("claude-fable-5-2"),
+  ]),
   provider(codexB, "codex", [effortModel("gpt-5.4")]),
   provider(antigravity, "antigravity", [
     {
@@ -129,13 +134,24 @@ const providers = (folderCwd?: string): ReadonlyArray<ServerProvider> => [
 
 const refusedAsHidden = {
   code: "capability_denied",
-  message: expect.stringContaining(`Model ${hidden.model} is hidden on ${codexA}`),
+  message: expect.stringContaining(`Model ${hidden.model} is not allowed on ${codexA}`),
 };
 
 const hiddenSettings = {
-  providerModelPreferences: {
-    [codexA]: { hiddenModels: [hidden.model] },
-    [antigravity]: { hiddenModels: ["gemini-4-neon-medium"] },
+  providerInstances: {
+    [codexA]: {
+      driver: ProviderDriverKind.make("codex"),
+      config: { allowedModels: ["gpt-5.4", "gpt-folder", "gpt-unknown"] },
+    },
+    [codexB]: { driver: ProviderDriverKind.make("codex"), config: { allowedModels: ["gpt-5.4"] } },
+    [claude]: {
+      driver: ProviderDriverKind.make("claudeAgent"),
+      config: { allowedModels: ["claude-opus-5-5"] },
+    },
+    [antigravity]: {
+      driver: ProviderDriverKind.make("antigravity"),
+      config: { allowedModels: ["gemini-4-neon"] },
+    },
   },
 };
 
@@ -216,7 +232,9 @@ const harness = (input: {
       launch: (launch) =>
         Effect.sync(() => {
           launched.push(launch);
-          return {} as never;
+          return {
+            projection: { thread: { ...launch, id: launch.threadId ?? threadId }, runs: [] },
+          } as never;
         }),
     }),
     stub(ThreadImportService.ThreadImportService, {
@@ -326,7 +344,7 @@ it.effect("t3_thread_configure refuses hidden and unlisted models and keeps vali
 
     const hiddenSuffixed = yield* configure({
       instanceId: antigravity,
-      model: "gemini-4-neon-medium",
+      model: "gemini-3.8-flash-high",
     });
     expect(hiddenSuffixed.result).toMatchObject({ code: "capability_denied" });
     expect(hiddenSuffixed.dispatched).toEqual([]);
@@ -339,10 +357,9 @@ it.effect("t3_thread_configure refuses hidden and unlisted models and keeps vali
           providerInstances: {
             [antigravity]: {
               driver: ProviderDriverKind.make("antigravity"),
-              config: { customModels: ["gemini-4-neon-high"] },
+              config: { allowedModels: [], customModels: ["gemini-4-neon-high"] },
             },
           },
-          providerModelPreferences: { [antigravity]: { hiddenModels: ["gemini-4-neon"] } },
         },
       },
     );
@@ -385,6 +402,24 @@ it.effect("t3_thread_configure refuses hidden and unlisted models and keeps vali
         modelSelection: { instanceId: codexB, model: "gpt-5.4", options },
       }),
     ]);
+  }),
+);
+
+it.effect("configure and launch validate options on the Claude base and retain [1m]", () =>
+  Effect.gen(function* () {
+    const modelSelection = {
+      instanceId: claude,
+      model: "claude-opus-5-5[1m]",
+      options: [{ id: "reasoningEffort", value: "high" }],
+    };
+    const configured = yield* configure(modelSelection);
+    expect(configured.dispatched).toMatchObject([{ modelSelection }]);
+    const launch = harness({});
+    yield* launch.projectTool("t3_thread_launch", { projectId, title: "Worker", modelSelection });
+    expect(launch.launched).toMatchObject([{ modelSelection }]);
+    const denied = yield* configure({ instanceId: claude, model: "claude-fable-5-2[1m]" });
+    expect(denied.result).toMatchObject({ code: "capability_denied" });
+    expect(denied.dispatched).toEqual([]);
   }),
 );
 

@@ -74,14 +74,28 @@ const provider = (
 });
 
 const providers = [
-  provider(codexId, ["gpt-visible", "gpt-hidden"]),
+  {
+    ...provider(codexId, ["gpt-visible", "gpt-hidden"]),
+    workspaceSnapshots: [
+      {
+        cwd: "/repo/hidden-models",
+        checkedAt: "2026-12-16T00:00:00.000Z",
+        slashCommands: [],
+        skills: [],
+        models: provider(codexId, ["gpt-visible", "gpt-workspace"]).models,
+      },
+    ],
+  },
   provider(peerId, ["peer-a", "peer-b"]),
 ];
 
 const settings = {
-  providerModelPreferences: {
-    [codexId]: { hiddenModels: ["gpt-hidden", "gpt-ghost"], modelOrder: [] },
-    [peerId]: { hiddenModels: ["peer-a", "peer-b"], modelOrder: [] },
+  providerInstances: {
+    [codexId]: {
+      driver: ProviderDriverKind.make("codex"),
+      config: { allowedModels: ["gpt-visible"] },
+    },
+    [peerId]: { driver: ProviderDriverKind.make("codex"), config: { allowedModels: [] } },
   },
 };
 
@@ -219,6 +233,22 @@ const harness = (parentModel: string, tasks: ReadonlyArray<ScheduledTask> = []) 
 
 const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
 
+it.effect(
+  "capabilities omit unlisted workspace and inherited rows without changing the selection",
+  () =>
+    Effect.gen(function* () {
+      const { mcp } = harness("gpt-workspace");
+      const result = yield* (yield* mcp).capabilities(scope);
+      assert.equal(result.inheritedModel, "gpt-workspace");
+      assert.deepEqual(
+        result.providers
+          .find((entry) => entry.providerInstanceId === codexId)
+          ?.models.map((model) => model.id),
+        ["gpt-visible"],
+      );
+    }),
+);
+
 describe("delegate_task refuses hidden models", () => {
   it.effect.each([
     { name: "an explicit hidden model the provider lists", model: "gpt-hidden" },
@@ -237,7 +267,7 @@ describe("delegate_task refuses hidden models", () => {
       assert.equal(error.code, "capability_denied");
       assert.equal(
         error.message,
-        `Model ${model} is hidden on codex, so agents cannot use it. Visible models: gpt-visible.`,
+        `Model ${model} is not allowed on codex. Allowed models: gpt-visible.`,
       );
       assert.deepEqual(calls, { refreshes: 0, dispatched: 0, upserted: 0 });
     }),
@@ -248,14 +278,13 @@ describe("delegate_task refuses hidden models", () => {
       name: "a parent on a hidden model inheriting it",
       parentModel: "gpt-hidden",
       target: undefined,
-      message:
-        "Model gpt-hidden is hidden on codex, so agents cannot use it. Visible models: gpt-visible.",
+      message: "Model gpt-hidden is not allowed on codex. Allowed models: gpt-visible.",
     },
     {
       name: "another instance whose every model is hidden",
       parentModel: "gpt-visible",
       target: { providerInstanceId: peerId },
-      message: "Model peer-a is hidden on codex-peer, so agents cannot use it.",
+      message: "Model peer-a is not allowed on codex-peer. Allowed models: none.",
     },
   ])("$name", ({ parentModel, target, message }) =>
     Effect.gen(function* () {

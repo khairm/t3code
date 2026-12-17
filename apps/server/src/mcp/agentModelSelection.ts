@@ -13,18 +13,16 @@ import * as Effect from "effect/Effect";
 
 import * as ProjectService from "../project/ProjectService.ts";
 import { legacyAntigravityFamily } from "../provider/acp/AntigravityAcpSupport.ts";
-import { isModelHidden } from "../provider/hiddenModels.ts";
+import { allowedModels, isModelHidden } from "../provider/hiddenModels.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "./delegatedTaskModes.ts";
 import {
   advertisedModel,
   antigravitySuffixedModel,
-  LISTED_MODEL_LIMIT,
   modelCatalogSwitchedByOptions,
   requireAdvertisedModel,
   validateModelOptions,
-  visibleModels,
   withWorkspaceModels,
 } from "./OrchestratorMcpService.ts";
 
@@ -46,24 +44,12 @@ export const requireVisibleModel = (
           model,
         ));
   if (!isModelHidden(settings, instanceId, model, [listed?.slug, family])) return Effect.void;
-  const visible =
-    provider === undefined
-      ? []
-      : visibleModels(provider, settings.providerModelPreferences?.[instanceId]).map(
-          (candidate) => candidate.slug,
-        );
-  const named =
-    visible.length === 0
-      ? ""
-      : ` Visible models: ${visible.slice(0, LISTED_MODEL_LIMIT).join(", ")}${
-          visible.length > LISTED_MODEL_LIMIT
-            ? ` and ${visible.length - LISTED_MODEL_LIMIT} more`
-            : ""
-        }.`;
+  const list = allowedModels(settings, instanceId);
+  const named = list === undefined ? "" : ` Allowed models: ${list.join(", ") || "none"}.`;
   return Effect.fail(
     new OrchestratorMcpFailure({
       code: "capability_denied",
-      message: `Model ${model} is hidden on ${instanceId}, so agents cannot use it.${named}`,
+      message: `Model ${model} is not allowed on ${instanceId}.${named}`,
     }),
   );
 };

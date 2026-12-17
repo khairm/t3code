@@ -4063,7 +4063,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           {
             name: "a retry resolves the default from the provider's own order, not the user's star",
             retry: true,
-            settings: { favorites: [{ provider: peerId, model: "peer-third" }] },
+            settings: {
+              favorites: [{ provider: peerId, model: "peer-third" }],
+              providerInstances: { [peerId]: { driver, config: { allowedModels: [] } } },
+            },
             target: { providerInstanceId: peerId },
             expected: { instanceId: peerId, model: inherited.model },
           },
