@@ -82,8 +82,7 @@ export const isModelHidden = (
     .some((slug) => hidden.has(lower(slug)) && !custom.has(lower(slug)));
 };
 
-export const hiddenModelMessage = (model: string) =>
-  `${model} is no longer allowed. Pick another model.`;
+const hiddenModelMessage = (model: string) => `${model} is no longer allowed. Pick another model.`;
 
 /**
  * Run start, after the account commands: true when the run was settled here, either refused
