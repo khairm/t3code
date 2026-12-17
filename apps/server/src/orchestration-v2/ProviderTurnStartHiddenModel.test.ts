@@ -28,7 +28,7 @@ import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as CheckpointService from "./CheckpointService.ts";
-import { ClaudeProviderCapabilitiesV2 } from "./Adapters/ClaudeAdapterV2.ts";
+import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -36,11 +36,11 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
-import * as ProviderTurnStartServiceTestkit from "./ProviderTurnStartService.testkit.ts";
+import * as ProviderTurnStartServiceTestkit from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
-import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 
 const instanceId = ProviderInstanceId.make("claudeAgent");
 const hiddenSettings = {
@@ -54,14 +54,14 @@ const layerFor = (
   const adapter = {
     instanceId,
     driver: ProviderDriverKind.make("claudeAgent"),
-    getCapabilities: () => Effect.succeed(ClaudeProviderCapabilitiesV2),
+    getCapabilities: () => Effect.succeed(ClaudeProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
     openSession: () =>
       Effect.suspend(() => {
         sessionsOpened++;
         return Effect.die("A hidden model must not open a provider session");
       }),
-  } as ProviderAdapter.ProviderAdapterV2["Service"];
+  } as ProviderAdapter.ProviderAdapter["Service"];
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerHarness = Layer.mergeAll(
     layerDatabase,
@@ -101,6 +101,7 @@ const layerFor = (
     Layer.provide(
       Layer.mergeAll(
         ProviderTurnStartServiceTestkit.layer,
+        ProjectStore.layer,
         ContextHandoffService.layer,
         layerRunExecution,
         settings,

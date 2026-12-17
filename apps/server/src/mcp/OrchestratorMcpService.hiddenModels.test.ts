@@ -93,6 +93,7 @@ const task = (overrides: Partial<ScheduledTask>): ScheduledTask => ({
   schedule: { type: "interval", everyMs: 3_600_000 },
   projectId,
   threadId: null,
+  sendMode: "queue",
   workspaceStrategy: { type: "root" },
   modelSelection: { instanceId: codexId, model: "gpt-visible" },
   runtimeMode: "approval-required",
