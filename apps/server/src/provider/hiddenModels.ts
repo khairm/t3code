@@ -1,5 +1,6 @@
 // fork:block-hidden-models: one policy for picker rows, agent selections and run start.
 import {
+  ANTIGRAVITY_DEFAULT_MODEL,
   type ModelSelection,
   type OrchestrationV2ProviderFailure,
   ProviderDriverKind,
@@ -207,6 +208,17 @@ export const presentModels = (
   };
 };
 
+// Only the fleet filter enforces the same list on session/new and resume, before the first prompt.
+const usesAntigravityFilter = (config: unknown) => {
+  if (typeof config !== "object" || config === null || !("binaryPath" in config)) return false;
+  const path = config.binaryPath;
+  return (
+    path === "/run/t3-antigravity/agy" ||
+    (typeof path === "string" &&
+      path.toLowerCase().endsWith("\\t3-server\\antigravity-filter\\current\\agy.exe"))
+  );
+};
+
 export const isModelHidden = (
   settings: HiddenModelSettings,
   instanceId: ProviderInstanceId,
@@ -215,7 +227,16 @@ export const isModelHidden = (
 ): boolean => {
   const list = allowedModels(settings, instanceId);
   if (list !== undefined) {
-    const matches = matchesList(driverOf(settings, instanceId), list);
+    const driver = driverOf(settings, instanceId);
+    const matches = matchesList(driver, list);
+    if (driver === "antigravity" && model === ANTIGRAVITY_DEFAULT_MODEL) {
+      const resolved = candidates.find((name) => name !== undefined);
+      if (resolved !== undefined) return !matches(resolved);
+      // A cold catalogue and the run-start backstop have no advertised default yet.
+      return (
+        list.length === 0 || !usesAntigravityFilter(settings.providerInstances[instanceId]?.config)
+      );
+    }
     return !matches(model) && !candidates.some((name) => name !== undefined && matches(name));
   }
   const hidden = new Set(

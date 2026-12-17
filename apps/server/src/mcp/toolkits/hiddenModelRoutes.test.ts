@@ -1,6 +1,7 @@
 // fork:block-hidden-models: every MCP route that picks a model refuses one hidden in the picker.
 import { expect, it } from "@effect/vitest";
 import {
+  ANTIGRAVITY_DEFAULT_MODEL,
   EnvironmentId,
   type ModelSelection,
   type OrchestrationV2ThreadShell,
@@ -176,6 +177,7 @@ const stub = <I, S>(service: Context.Key<I, S>, implementation: Partial<S>) =>
   Layer.succeed(service, implementation as S);
 
 const harness = (input: {
+  readonly catalog?: ReadonlyArray<ServerProvider>;
   readonly threads?: ReadonlyArray<OrchestrationV2ThreadShell>;
   readonly callerThreadId?: ThreadId;
   readonly folderCwd?: string;
@@ -189,10 +191,11 @@ const harness = (input: {
   const threads = input.threads ?? [];
   const find = (id: ThreadId) => threads.find((thread) => thread.id === id) ?? null;
   const caller = input.callerThreadId === undefined ? undefined : find(input.callerThreadId);
+  const catalog = Effect.succeed(input.catalog ?? providers(input.folderCwd));
   const dependencies = Layer.mergeAll(
     stub(ProviderRegistry.ProviderRegistry, {
-      getProviders: Effect.succeed(providers(input.folderCwd)),
-      refreshWorkspaceSnapshot: () => Effect.succeed(providers(input.folderCwd)),
+      getProviders: catalog,
+      refreshWorkspaceSnapshot: () => catalog,
     }),
     ServerSettings.layerTest(input.settings ?? hiddenSettings),
     Layer.succeed(McpInvocationContext.McpInvocationContext, {
@@ -403,6 +406,55 @@ it.effect("t3_thread_configure refuses hidden and unlisted models and keeps vali
       }),
     ]);
   }),
+);
+
+it.effect(
+  "a model-less Antigravity launch checks the advertised default or leaves it to the fleet filter",
+  () =>
+    Effect.gen(function* () {
+      const modelSelection = { instanceId: antigravity, model: ANTIGRAVITY_DEFAULT_MODEL };
+      const launch = Effect.fnUntraced(function* (
+        config: { allowedModels: string[]; binaryPath?: string },
+        slug?: string,
+      ) {
+        const models = slug ? [{ ...effortModel(slug), aliases: [ANTIGRAVITY_DEFAULT_MODEL] }] : [];
+        const run = harness({
+          catalog: [provider(antigravity, "antigravity", models)],
+          settings: {
+            providerInstances: {
+              [antigravity]: { driver: ProviderDriverKind.make("antigravity"), config },
+            },
+          },
+        });
+        const result = yield* run.projectTool("t3_thread_launch", {
+          projectId,
+          title: "Worker",
+          modelSelection,
+        });
+        return { result, launched: run.launched };
+      });
+      const allowedModels = ["gemini-4-neon"];
+      const filtered = { allowedModels, binaryPath: "/run/t3-antigravity/agy" };
+      for (const binaryPath of [
+        filtered.binaryPath,
+        "C:\\Users\\test\\AppData\\Local\\t3-server\\antigravity-filter\\current\\agy.exe",
+      ]) {
+        expect((yield* launch({ allowedModels, binaryPath })).launched).toMatchObject([
+          { modelSelection },
+        ]);
+      }
+      expect((yield* launch(filtered, "gemini-4-neon")).launched).toMatchObject([
+        { modelSelection },
+      ]);
+      for (const denied of [
+        yield* launch(filtered, "gemini-3.8-flash"),
+        yield* launch({ allowedModels }),
+        yield* launch({ ...filtered, allowedModels: [] }),
+      ]) {
+        expect(denied.result).toMatchObject({ code: "capability_denied" });
+        expect(denied.launched).toEqual([]);
+      }
+    }),
 );
 
 it.effect("configure and launch validate options on the Claude base and retain [1m]", () =>
