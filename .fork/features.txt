@@ -12,7 +12,6 @@ fork:block-hidden-models apps/server/src/mcp/agentModelSelection.ts
 fork:block-hidden-models apps/server/src/mcp/OrchestratorMcpService.ts
 fork:block-hidden-models apps/server/src/mcp/OrchestratorMcpService.test.ts
 fork:block-hidden-models apps/server/src/mcp/OrchestratorMcpService.hiddenModels.test.ts
-fork:block-hidden-models apps/server/src/mcp/toolkits/core.test.ts
 fork:block-hidden-models apps/server/src/mcp/toolkits/hiddenModelRoutes.test.ts
 fork:block-hidden-models apps/server/src/mcp/toolkits/orchestrator/tools.ts
 fork:block-hidden-models apps/server/src/mcp/toolkits/project/handlers.ts
