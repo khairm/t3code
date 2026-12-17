@@ -4,12 +4,15 @@ import {
   OrchestratorMcpFailure,
   type ProviderOptionSelection,
   type RuntimeMode,
+  type ScheduledTask,
   type ServerProvider,
   type ServerSettings,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import * as ProjectService from "../project/ProjectService.ts";
+import { legacyAntigravityFamily } from "../provider/acp/AntigravityAcpSupport.ts";
 import { isModelHidden } from "../provider/hiddenModels.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
@@ -32,8 +35,17 @@ export const requireVisibleModel = (
   provider?: ServerProvider,
 ): Effect.Effect<void, OrchestratorMcpFailure> => {
   const { instanceId, model } = selection;
-  const listed = provider === undefined ? undefined : advertisedModel(provider, model)?.slug;
-  if (!isModelHidden(settings, instanceId, model, listed)) return Effect.void;
+  const listed = provider === undefined ? undefined : advertisedModel(provider, model);
+  // Antigravity 1.3 IDs name a listed family plus a thinking level.
+  const family =
+    provider === undefined || listed !== undefined || provider.driver !== "antigravity"
+      ? undefined
+      : (antigravitySuffixedModel(provider, model)?.model ??
+        legacyAntigravityFamily(
+          provider.models.map((candidate) => candidate.slug),
+          model,
+        ));
+  if (!isModelHidden(settings, instanceId, model, [listed?.slug, family])) return Effect.void;
   const visible =
     provider === undefined
       ? []
@@ -146,3 +158,29 @@ export const validateAgentModelSelection = Effect.fn("mcp.validateAgentModelSele
         );
   },
 );
+
+/**
+ * The model a scheduled task's runs will use, when an update enables or rebinds it: the bound
+ * thread's current model, else the saved one. Pausing needs no check.
+ */
+export const scheduledTaskRunModel = <E, R>(input: {
+  readonly enabled: boolean;
+  readonly existing: Pick<ScheduledTask, "enabled" | "threadId" | "modelSelection">;
+  readonly threadId: ThreadId | null;
+  readonly threadShell: (
+    threadId: ThreadId,
+  ) => Effect.Effect<
+    { readonly deletedAt: unknown; readonly modelSelection: ModelSelection } | null,
+    E,
+    R
+  >;
+}): Effect.Effect<ModelSelection | undefined, E, R> => {
+  const { enabled, existing, threadId } = input;
+  if (!enabled || (existing.enabled && threadId === existing.threadId)) {
+    return Effect.undefined;
+  }
+  if (threadId === null) return Effect.succeed(existing.modelSelection);
+  return Effect.map(input.threadShell(threadId), (bound) =>
+    bound === null || bound.deletedAt !== null ? existing.modelSelection : bound.modelSelection,
+  );
+};

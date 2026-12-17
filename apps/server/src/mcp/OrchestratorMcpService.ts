@@ -132,6 +132,7 @@ import {
   checkVisibleModel,
   readAgentSettings,
   requireVisibleModel,
+  scheduledTaskRunModel,
 } from "./agentModelSelection.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -367,14 +368,14 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
  * small official catalogs, so all their current models are listed.
  */
 const FULL_CATALOG_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent", "muse"]);
-export const LISTED_MODEL_LIMIT = 8;
+const LISTED_MODEL_LIMIT = 8;
 
 type ModelPreferences =
   | { readonly hiddenModels: ReadonlyArray<string>; readonly modelOrder: ReadonlyArray<string> }
   | undefined;
 
 /** The models the user has not hidden, in their chosen order. */
-export function visibleModels(provider: ServerProvider, preferences: ModelPreferences) {
+function visibleModels(provider: ServerProvider, preferences: ModelPreferences) {
   const order = preferences?.modelOrder ?? [];
   const rank = new Map(order.map((slug, index) => [slug, index]));
   const rankOf = (model: ServerProviderModel) => rank.get(model.slug) ?? order.length;
@@ -462,14 +463,14 @@ function capabilityModelOption(descriptor: ProviderOptionDescriptor): Orchestrat
 
 const ACP_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 
-export const advertisedModel = (provider: ServerProvider, model: string) =>
+const advertisedModel = (provider: ServerProvider, model: string) =>
   provider.models.find((candidate) => candidate.slug === model) ??
   provider.models.find((candidate) =>
     candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
   );
 
 /** Antigravity 1.3 IDs append the thinking level (`gemini-3.8-flash-high`); the agent still accepts them. */
-export function antigravitySuffixedModel(provider: ServerProvider, model: string) {
+function antigravitySuffixedModel(provider: ServerProvider, model: string) {
   if (provider.driver !== "antigravity" || advertisedModel(provider, model)) return;
   const separator = model.lastIndexOf("-");
   if (separator === -1) return;
@@ -2889,19 +2890,14 @@ const make = Effect.gen(function* () {
           creationSource: existing.creationSource,
         };
         // fork:block-hidden-models: enabling or rebinding checks the model its runs will use.
-        if (upsertInput.enabled && (!existing.enabled || threadId !== existing.threadId)) {
-          const bound =
-            threadId === null
-              ? null
-              : yield* threadManagement
-                  .getThreadShell(threadId)
-                  .pipe(Effect.mapError(threadManagementFailure));
-          yield* requireVisible(
-            bound === null || bound.deletedAt !== null
-              ? existing.modelSelection
-              : bound.modelSelection,
-          );
-        }
+        const runModel = yield* scheduledTaskRunModel({
+          enabled: upsertInput.enabled,
+          existing,
+          threadId,
+          threadShell: (id) =>
+            threadManagement.getThreadShell(id).pipe(Effect.mapError(threadManagementFailure)),
+        });
+        if (runModel !== undefined) yield* requireVisible(runModel);
         const { task } = yield* scheduledTasks
           .upsert(upsertInput)
           .pipe(
@@ -4461,3 +4457,6 @@ export const layer: Layer.Layer<
   | ServerSettings.ServerSettingsService
   | RemoteDelegation.RemoteDelegation
 > = Layer.effect(OrchestratorMcpService, make);
+
+// fork:block-hidden-models: for agentModelSelection.ts.
+export { advertisedModel, antigravitySuffixedModel, LISTED_MODEL_LIMIT, visibleModels };

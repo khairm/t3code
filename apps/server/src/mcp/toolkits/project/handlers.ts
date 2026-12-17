@@ -4,6 +4,7 @@ import {
   GitRefName,
   linkOriginIsFenced,
   MessageId,
+  type ModelSelection,
   ThreadId,
   OrchestratorMcpFailure,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -11,6 +12,7 @@ import {
   type TaskFolderError,
   type Project as ProjectRecord,
   type RunId,
+  type ServerProvider,
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
 import type { Tool } from "effect/ai";
@@ -481,20 +483,66 @@ const launchesThread = McpToolAccess.startsThreads(
       }
       let validatedModelSelection = input.modelSelection;
       if (!replaying && input.modelSelection !== undefined) {
-        // fork:block-hidden-models: shared with t3_thread_configure.
-        validatedModelSelection = yield* validateAgentModelSelection({
-          selection: input.modelSelection,
-          // The thread runs in this folder, whose own provider config can add models.
-          cwd:
-            workspaceStrategy?.type === "existing_worktree"
-              ? workspaceStrategy.worktreePath
-              : project?.workspaceRoot,
-          callerRuntimeMode: context.limits.runtimeMode,
-          held:
-            caller?.modelSelection.instanceId === input.modelSelection.instanceId
-              ? caller.modelSelection.options
-              : undefined,
+        yield* checkVisibleModel(input.modelSelection); // fork:block-hidden-models
+        const requestedSelection = input.modelSelection;
+        const { instanceId, model } = requestedSelection;
+        const registry = yield* ProviderRegistry.ProviderRegistry;
+        // The thread runs in this folder, whose own provider config can add models.
+        const cwd =
+          workspaceStrategy?.type === "existing_worktree"
+            ? workspaceStrategy.worktreePath
+            : project?.workspaceRoot;
+        const validateSelection = Effect.fn("mcp.validateLaunchModelSelection")(function* (
+          providers: ReadonlyArray<ServerProvider>,
+        ): Effect.fn.Return<ModelSelection, OrchestratorMcpFailure> {
+          const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd).find(
+            (candidate) => candidate.instanceId === instanceId,
+          );
+          // Checked with the same provider snapshot that validates the options below.
+          yield* refuseAgentModePick({
+            callerRuntimeMode: context.limits.runtimeMode,
+            picked: requestedSelection.options,
+            descriptors: providerOptionDescriptors(provider),
+            held:
+              caller?.modelSelection.instanceId === instanceId
+                ? caller.modelSelection.options
+                : undefined,
+          });
+          if (provider === undefined) return requestedSelection;
+          const optionCatalogModel = OrchestrationMcp.modelCatalogSwitchedByOptions(
+            provider,
+            model,
+            requestedSelection.options,
+          );
+          if (optionCatalogModel === undefined) {
+            yield* OrchestrationMcp.requireAdvertisedModel(provider, model);
+          }
+          const options = yield* OrchestrationMcp.validateModelOptions(
+            provider,
+            model,
+            requestedSelection.options,
+            optionCatalogModel,
+          );
+          return options === undefined || options === requestedSelection.options
+            ? requestedSelection
+            : { ...requestedSelection, options };
         });
+        const checked = validateSelection(yield* registry.getProviders);
+        validatedModelSelection = yield* cwd === undefined
+          ? checked
+          : checked.pipe(
+              Effect.catchIf(
+                (error) => error.code === "model_unavailable",
+                () =>
+                  Project.ProjectService.pipe(
+                    Effect.flatMap((projects) => projects.workspaceScanDirectory(cwd)),
+                    Effect.flatMap((scanCwd) =>
+                      registry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd }),
+                    ),
+                    Effect.flatMap(validateSelection),
+                  ),
+              ),
+            );
       }
       const projectSettings =
         replaying || project === undefined
@@ -921,13 +969,27 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
     // registered workspace is still refused.
     { linkedCallers: "allowed" },
   ),
-  t3_project_update: McpToolAccess.writesEnvironment((input) =>
+  t3_project_update: McpToolAccess.writesEnvironment((input, check) =>
     Effect.gen(function* () {
-      if (input.defaultModelSelection !== undefined && input.defaultModelSelection !== null)
-        yield* checkVisibleModel(input.defaultModelSelection); // fork:block-hidden-models
       const projects = yield* Project.ProjectService;
+      // fork:block-hidden-models: checked as t3_thread_configure checks a thread's model.
+      const defaultModelSelection =
+        input.defaultModelSelection == null
+          ? input.defaultModelSelection
+          : yield* validateAgentModelSelection({
+              selection: input.defaultModelSelection,
+              cwd: Option.getOrUndefined(
+                yield* projects.getById(input.projectId).pipe(Effect.mapError(projectFailure)),
+              )?.workspaceRoot,
+              callerRuntimeMode: (yield* check).limits.runtimeMode,
+              held: undefined,
+            });
       const updated = yield* projects
-        .update({ ...input, commandId: yield* newCommandId() })
+        .update({
+          ...input,
+          ...(defaultModelSelection === undefined ? {} : { defaultModelSelection }),
+          commandId: yield* newCommandId(),
+        })
         .pipe(Effect.mapError(projectFailure));
       return (yield* withSavedProjectSettings)(updated);
     }),

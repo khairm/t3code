@@ -54,7 +54,7 @@ import type * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { isModelHidden } from "../provider/hiddenModels.ts";
+import { refuseHiddenModelAtStart } from "../provider/hiddenModels.ts";
 import {
   makeRestoreMissingWorktree,
   ThreadWorktreeRestore,
@@ -1309,42 +1309,34 @@ export const layer: Layer.Layer<
           return;
         }
       }
-      // fork:block-hidden-models: every run starts here; account commands above still run. A
-      // validation_error, not settleStartFailure's provider_error, so the pilot does not hop.
-      const settingsResult = yield* Effect.result(serverSettings.getSettings);
-      if (settingsResult._tag === "Failure") {
-        if (input.willRetry === true) return yield* settingsResult.failure;
-        yield* settleStartFailure({
-          signal: "hidden-model-check-failure",
-          title: "Could not check the model",
-          error: settingsResult.failure,
-        });
-        return;
-      }
-      const { instanceId: modelInstanceId, model } = run.modelSelection;
-      if (isModelHidden(settingsResult.success, modelInstanceId, model)) {
-        yield* writeBeforeStart({
-          run,
-          rootNode,
-          attempt,
-          turnItems: projection.turnItems,
-          signal: "hidden-model",
-          status: "failed",
-          now: yield* DateTime.now,
-          providerInstanceId: run.providerInstanceId,
-          itemProviderThreadId: providerThread.id,
-          item: {
-            type: "error",
-            title: "Model not allowed",
-            failure: makeProviderFailure({
-              class: "validation_error",
-              code: "model_hidden",
-              message: `${model} is no longer allowed. Pick another model.`,
+      // fork:block-hidden-models: every run starts here; account commands above still run.
+      const modelRefused = yield* refuseHiddenModelAtStart({
+        settings: serverSettings.getSettings,
+        selection: run.modelSelection,
+        willRetry: input.willRetry === true,
+        unreadable: (error) =>
+          settleStartFailure({
+            signal: "hidden-model-check-failure",
+            title: "Could not check the model",
+            error,
+          }),
+        refuse: (failure) =>
+          Effect.flatMap(DateTime.now, (now) =>
+            writeBeforeStart({
+              run,
+              rootNode,
+              attempt,
+              turnItems: projection.turnItems,
+              signal: "hidden-model",
+              status: "failed",
+              now,
+              providerInstanceId: run.providerInstanceId,
+              itemProviderThreadId: providerThread.id,
+              item: { type: "error", title: "Model not allowed", failure },
             }),
-          },
-        });
-        return;
-      }
+          ),
+      });
+      if (modelRefused) return;
       const recreateResult = yield* Effect.result(restoreMissingWorktree(projection.thread));
       if (recreateResult._tag === "Failure") {
         if (input.willRetry === true) return yield* recreateResult.failure;
