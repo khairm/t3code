@@ -44,8 +44,7 @@ const builtInSlugs = (driver: ProviderDriverKind): ReadonlySet<string> =>
 /**
  * Hidden when the name as given, a slug it resolves to, or one of `candidates` (the provider's own
  * reading of it) is in the instance's hidden list, ignoring case. A custom model that is not a
- * built-in is always its own row. A built-in Claude model's `[1m]` name runs as that model, unless
- * the provider lists the `[1m]` name as its own row.
+ * built-in is always its own row. A built-in Claude model's `[1m]` name runs as that model.
  */
 export const isModelHidden = (
   settings: HiddenModelSettings,
@@ -69,11 +68,7 @@ export const isModelHidden = (
   );
   if (custom.has(lower(model))) return false;
   const names = [model, ...candidates.filter((name) => name !== undefined)];
-  if (
-    driver === CLAUDE_DRIVER_KIND &&
-    lower(model).endsWith(CLAUDE_1M_SUFFIX) &&
-    !candidates.some((name) => name !== undefined && lower(name) === lower(model))
-  ) {
+  if (driver === CLAUDE_DRIVER_KIND && lower(model).endsWith(CLAUDE_1M_SUFFIX)) {
     const base = model.slice(0, -CLAUDE_1M_SUFFIX.length);
     if (builtIn.has(lower(staticModelSlug(driver, base)))) names.push(base);
   }

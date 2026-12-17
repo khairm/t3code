@@ -133,7 +133,10 @@ const refusedAsHidden = {
 };
 
 const hiddenSettings = {
-  providerModelPreferences: { [codexA]: { hiddenModels: [hidden.model] } },
+  providerModelPreferences: {
+    [codexA]: { hiddenModels: [hidden.model] },
+    [antigravity]: { hiddenModels: ["gemini-4-neon-medium"] },
+  },
 };
 
 const shell = (
@@ -314,6 +317,13 @@ it.effect("t3_thread_configure refuses hidden and unlisted models and keeps vali
     const unlisted = yield* configure({ instanceId: codexA, model: "gpt-unknown" });
     expect(unlisted.result).toMatchObject({ code: "model_unavailable" });
     expect(unlisted.dispatched).toEqual([]);
+
+    const hiddenSuffixed = yield* configure({
+      instanceId: antigravity,
+      model: "gemini-4-neon-medium",
+    });
+    expect(hiddenSuffixed.result).toMatchObject({ code: "capability_denied" });
+    expect(hiddenSuffixed.dispatched).toEqual([]);
 
     const suffixed = yield* configure({ instanceId: antigravity, model: "gemini-4-neon-high" });
     expect(suffixed.dispatched.map((command) => command.modelSelection)).toEqual([

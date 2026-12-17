@@ -245,7 +245,6 @@ it.effect("promoting a queued message on a hidden model to a steer is refused", 
         targetRunId: runId,
       })
       .pipe(Effect.flip);
-    assert.equal(refused._tag, "OrchestratorDispatchError");
     assert.ok(refused._tag === "OrchestratorDispatchError");
     assert.equal(refused.cause, "gpt-5.4 is no longer allowed. Pick another model.");
 

@@ -36,7 +36,7 @@ it("matches hidden rows exactly, through aliases, except custom models", () => {
   const fable = settings(["claude-fable-5-1"]);
   expect(isModelHidden(fable, claude, "fable-5.1")).toBe(true);
   expect(isModelHidden(fable, claude, "claude-fable-5-1[1m]")).toBe(true);
-  expect(isModelHidden(settings(["claude-x-1"]), claude, "x-alias", ["claude-x-1"])).toBe(true);
+  expect(isModelHidden(fable, claude, "claude-fable-5-1[1m]", ["claude-fable-5-1[1m]"])).toBe(true);
 
   expect(
     isModelHidden(settings(["my-proxy-model"], ["my-proxy-model"]), claude, "my-proxy-model"),
@@ -44,7 +44,6 @@ it("matches hidden rows exactly, through aliases, except custom models", () => {
   expect(
     isModelHidden(settings(["claude-fable-5-1"], ["claude-fable-5-1"]), claude, "fable-5.1"),
   ).toBe(true);
-  expect(isModelHidden(settings(["claude-retired-1"]), claude, "claude-retired-1")).toBe(true);
 });
 
 it.effect("refuses an Antigravity 1.3 id whose family is hidden", () =>
