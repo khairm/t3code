@@ -2029,7 +2029,11 @@ const make = Effect.gen(function* () {
       yield* readAgentSettings.pipe(
         Effect.provideService(ServerSettings.ServerSettingsService, serverSettings),
         Effect.flatMap((settings) =>
-          requireVisibleModel(settings, { instanceId, model: requestedModel ?? model }, provider),
+          Effect.forEach(
+            new Set([requestedModel ?? model, model]),
+            (name) => requireVisibleModel(settings, { instanceId, model: name }, provider),
+            { discard: true },
+          ),
         ),
       );
     }

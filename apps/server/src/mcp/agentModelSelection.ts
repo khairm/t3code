@@ -132,7 +132,9 @@ export const validateAgentModelSelection = Effect.fn("mcp.validateAgentModelSele
                 ]),
               ).values(),
             ];
-      yield* requireVisibleModel(settings, { instanceId, model: selection.model }, provider);
+      for (const name of new Set([selection.model, model])) {
+        yield* requireVisibleModel(settings, { instanceId, model: name }, provider);
+      }
       if (provider === undefined) return selection;
       const optionCatalogModel = modelCatalogSwitchedByOptions(provider, model, options);
       if (optionCatalogModel === undefined) yield* requireAdvertisedModel(provider, model);

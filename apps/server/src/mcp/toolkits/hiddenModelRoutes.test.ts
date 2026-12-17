@@ -164,6 +164,7 @@ const harness = (input: {
   readonly callerThreadId?: ThreadId;
   readonly folderCwd?: string;
   readonly linked?: true;
+  readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
 }) => {
   const dispatched: Array<{ readonly type: string; readonly modelSelection?: unknown }> = [];
   const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
@@ -177,7 +178,7 @@ const harness = (input: {
       getProviders: Effect.succeed(providers(input.folderCwd)),
       refreshWorkspaceSnapshot: () => Effect.succeed(providers(input.folderCwd)),
     }),
-    ServerSettings.layerTest(hiddenSettings),
+    ServerSettings.layerTest(input.settings ?? hiddenSettings),
     Layer.succeed(McpInvocationContext.McpInvocationContext, {
       environmentId: EnvironmentId.make("environment"),
       requestNamespace: "client:session-1",
@@ -293,13 +294,18 @@ const harness = (input: {
 
 const configure = (
   modelSelection: ModelSelection,
-  options: { readonly thread?: OrchestrationV2ThreadShell; readonly folderCwd?: string } = {},
+  options: {
+    readonly thread?: OrchestrationV2ThreadShell;
+    readonly folderCwd?: string;
+    readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+  } = {},
 ) =>
   Effect.gen(function* () {
     const thread = options.thread ?? shell(threadId, { instanceId: codexA, model: "gpt-5.4" });
     const run = harness({
       threads: [thread],
       ...(options.folderCwd === undefined ? {} : { folderCwd: options.folderCwd }),
+      ...(options.settings === undefined ? {} : { settings: options.settings }),
     });
     const result = yield* run.threadTool("t3_thread_configure", {
       threadId: thread.id,
@@ -324,6 +330,24 @@ it.effect("t3_thread_configure refuses hidden and unlisted models and keeps vali
     });
     expect(hiddenSuffixed.result).toMatchObject({ code: "capability_denied" });
     expect(hiddenSuffixed.dispatched).toEqual([]);
+
+    // A custom legacy name does not unhide its hidden family.
+    const customLegacy = yield* configure(
+      { instanceId: antigravity, model: "gemini-4-neon-high" },
+      {
+        settings: {
+          providerInstances: {
+            [antigravity]: {
+              driver: ProviderDriverKind.make("antigravity"),
+              config: { customModels: ["gemini-4-neon-high"] },
+            },
+          },
+          providerModelPreferences: { [antigravity]: { hiddenModels: ["gemini-4-neon"] } },
+        },
+      },
+    );
+    expect(customLegacy.result).toMatchObject({ code: "capability_denied" });
+    expect(customLegacy.dispatched).toEqual([]);
 
     const suffixed = yield* configure({ instanceId: antigravity, model: "gemini-4-neon-high" });
     expect(suffixed.dispatched.map((command) => command.modelSelection)).toEqual([
