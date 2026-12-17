@@ -9,6 +9,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
+import { upsertProviderWorkspaceSnapshot } from "./ProviderRegistry.ts";
 import { isModelHidden, makePicker, presentModels } from "./hiddenModels.ts";
 
 const claude = ProviderInstanceId.make("claude-work");
@@ -108,7 +109,7 @@ it.effect(
   "queues new workspace preferences before returning the refreshed rows with unchanged settings",
   () =>
     Effect.gen(function* () {
-      const picker = yield* makePicker;
+      const picker = yield* makePicker(Effect.succeed(policy), Effect.succeed([provider]));
       const changes = yield* picker.subscribe;
       const snapshot = {
         cwd: "/repo",
@@ -117,18 +118,38 @@ it.effect(
         skills: [],
         models: [row("astra"), row("new", true)],
       };
-      const refreshed = yield* picker.publish(policy, [
+      const refreshed = yield* picker.refresh([
         {
           ...provider,
           workspaceSnapshots: [snapshot],
           updateRequiredModels: [notice("future"), notice("astra")],
         },
       ]);
-      const updated = yield* changes.pipe(Stream.runHead);
+      const updated = yield* Stream.empty.pipe(changes(policy), Stream.runHead);
       expect(updated).toMatchObject({
         value: { providerModelPreferences: { [codex]: { hiddenModels: ["sol", "proxy", "new"] } } },
       });
       expect(refreshed[0]?.workspaceSnapshots?.[0]?.models).toEqual([row("astra"), row("new")]);
       expect(refreshed[0]?.updateRequiredModels).toEqual([notice("astra")]);
+      let scanned: ServerProvider = { ...provider, workspaceSnapshots: [snapshot] };
+      for (let index = 2; index <= 17; index++) {
+        scanned = upsertProviderWorkspaceSnapshot(scanned, "/repo-" + index, {
+          ...provider,
+          workspaceModels: [row("astra")],
+        });
+        const [presented] = yield* picker.publish([scanned]);
+        if (index < 17) expect(presented?.workspaceRescannedAt).toBeUndefined();
+        else {
+          expect(presented?.workspaceRescannedAt).toBeDefined();
+          const repeat = picker.config({ currentSettings: policy, currentProviders: [scanned] });
+          expect(repeat.currentProviders[0]?.workspaceRescannedAt).toBe(
+            presented?.workspaceRescannedAt,
+          );
+          expect(repeat.currentSettings.providerModelPreferences?.[codex]?.hiddenModels).toEqual([
+            "sol",
+            "proxy",
+          ]);
+        }
+      }
     }),
 );

@@ -4,12 +4,16 @@ import {
   type OrchestrationV2ProviderFailure,
   ProviderDriverKind,
   type ProviderInstanceId,
+  ProviderSetupError,
+  type ServerSettingsError,
   type ServerSettings,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { normalizeModelSlug, readCustomModelEntries } from "@t3tools/shared/model";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 
@@ -102,8 +106,21 @@ export const capabilityProviders = (
     return { ...provider, models: provider.models.filter((row) => matches(row.slug)) };
   });
 
+type WorkspaceHistory = Map<
+  ProviderInstanceId,
+  {
+    readonly slugs: readonly string[];
+    readonly source: string | undefined;
+    readonly stamp: string | undefined;
+  }
+>;
+
 /** Keep saved selections resolvable. Only the client copy loses unlisted custom definitions. */
-export const presentModels = (settings: ServerSettings, providers: readonly ServerProvider[]) => {
+export const presentModels = (
+  settings: ServerSettings,
+  providers: readonly ServerProvider[],
+  history?: WorkspaceHistory,
+) => {
   const providerInstances = { ...settings.providerInstances };
   const providerModelPreferences = { ...settings.providerModelPreferences };
   const presented = providers.map((provider) => {
@@ -119,9 +136,28 @@ export const presentModels = (settings: ServerSettings, providers: readonly Serv
         return row.isCustom ? { ...row, isCustom: false } : row;
       });
     const models = rows(provider.models);
+    const machineCount = hidden.size;
     const workspaceSnapshots = provider.workspaceSnapshots?.map((snapshot) =>
       snapshot.models ? { ...snapshot, models: rows(snapshot.models) } : snapshot,
     );
+    // The client caches 32 folders, the registry only 16. Invalidate cached rows when
+    // their last workspace drops out of the hidden preferences.
+    const previous = history?.get(instanceId);
+    const source = provider.workspaceRescannedAt;
+    let stamp = previous?.source === source ? previous?.stamp : source;
+    if (previous?.slugs.some((slug) => !hidden.has(slug))) {
+      const scanned = workspaceSnapshots?.at(-1)?.checkedAt ?? provider.checkedAt;
+      stamp = DateTime.formatIso(
+        DateTime.makeUnsafe(
+          Math.max(
+            Date.parse(scanned),
+            Date.parse(previous.stamp ?? provider.checkedAt) + 1,
+            Date.parse(source ?? provider.checkedAt),
+          ),
+        ),
+      );
+    }
+    history?.set(instanceId, { slugs: [...hidden].slice(machineCount), source, stamp });
     const preferences = providerModelPreferences[instanceId];
     const existing = preferences?.hiddenModels.filter((slug) => hidden.has(slug)) ?? [];
     providerModelPreferences[instanceId] = {
@@ -132,6 +168,7 @@ export const presentModels = (settings: ServerSettings, providers: readonly Serv
       ...provider,
       models,
       ...(workspaceSnapshots && { workspaceSnapshots }),
+      ...(stamp !== undefined && { workspaceRescannedAt: stamp }),
       ...(provider.updateRequiredModels && {
         updateRequiredModels: provider.updateRequiredModels.filter((notice) =>
           matches(notice.slug),
@@ -254,34 +291,69 @@ export const refuseHiddenModelSteer = <E, F>(
 
 // Refresh replies and the settings subscription are independent RPCs. Queue preferences before
 // returning rows, including workspace-only changes the provider stream strips before de-duplication.
-export const makePicker = Effect.gen(function* () {
-  const changes = yield* PubSub.unbounded<Pick<ServerSettings, "providerModelPreferences">>();
-  return {
-    publish: (settings: ServerSettings, providers: readonly ServerProvider[]) => {
-      const view = presentModels(settings, providers);
+type Providers = readonly ServerProvider[];
+type Choices = Pick<ServerSettings, "providerModelPreferences">;
+
+export const makePicker = Effect.fn("hiddenModels.makePicker")(function* (
+  getSettings: Effect.Effect<ServerSettings, ServerSettingsError>,
+  getProviders: Effect.Effect<Providers>,
+) {
+  const history: WorkspaceHistory = new Map();
+  const changes = yield* PubSub.unbounded<Choices>();
+  const clientSettings = (settings: ServerSettings) =>
+    Effect.map(getProviders, (providers) => presentModels(settings, providers).settings);
+  const publish = (providers: Providers) =>
+    Effect.flatMap(getSettings, (settings) => {
+      const view = presentModels(settings, providers, history);
       return PubSub.publish(changes, {
         providerModelPreferences: view.settings.providerModelPreferences,
       }).pipe(Effect.as(view.providers));
+    });
+  return {
+    config: <A extends { currentSettings: ServerSettings; currentProviders: Providers }>(
+      input: A,
+    ) => {
+      const view = presentModels(input.currentSettings, input.currentProviders, history);
+      return { ...input, currentProviders: view.providers, currentSettings: view.settings };
     },
+    settings: Effect.flatMap(getSettings, clientSettings),
+    clientSettings,
+    publish,
+    refresh: (providers: Providers, instanceId?: ProviderInstanceId) =>
+      providers.length === 0
+        ? Effect.succeed(providers)
+        : publish(providers).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderSetupError({
+                  instanceId: instanceId ?? providers[0]!.instanceId,
+                  operation: "refresh-models",
+                  detail: "Unable to read server settings.",
+                  cause,
+                }),
+            ),
+          ),
     subscribe: PubSub.subscribe(changes).pipe(
-      Effect.map((subscription) => Stream.fromSubscription(subscription)),
+      Effect.map(
+        (subscription) => (initial: ServerSettings) => (updates: Stream.Stream<ServerSettings>) =>
+          pickerSettings(initial, updates, Stream.fromSubscription(subscription)),
+      ),
     ),
   };
 });
 
 // A refresh only changes preferences. It must never restore an earlier settings snapshot.
-export const pickerSettings = (
+const pickerSettings = (
   initial: ServerSettings,
   updates: Stream.Stream<ServerSettings>,
-  choices: Stream.Stream<Pick<ServerSettings, "providerModelPreferences">>,
-  same: (left: unknown, right: unknown) => boolean,
+  choices: Stream.Stream<Choices>,
 ) =>
   Stream.merge(updates, choices).pipe(
     Stream.mapAccum(
       () => initial,
       (current, update): readonly [ServerSettings, readonly ServerSettings[]] => {
         if ("providerInstances" in update) return [update, [update]];
-        if (same(current.providerModelPreferences, update.providerModelPreferences))
+        if (Equal.equals(current.providerModelPreferences, update.providerModelPreferences))
           return [current, []];
         const next = { ...current, ...update };
         return [next, [next]];

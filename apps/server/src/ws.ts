@@ -230,7 +230,7 @@ import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
-import { makePicker, pickerSettings, presentModels } from "./provider/hiddenModels.ts"; // fork:block-hidden-models
+import { makePicker } from "./provider/hiddenModels.ts"; // fork:block-hidden-models
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
@@ -2286,18 +2286,7 @@ export const layerServerConfigWsRpc = (options: {
                 : { ...provider, mcpStartupFailures };
             });
 
-      // fork:block-hidden-models
-      const picker = yield* makePicker;
-      const clientSettings = (settings: ContractServerSettings) =>
-        Effect.map(
-          providerRegistry.getProviders,
-          (providers) => presentModels(settings, providers).settings,
-        );
-      const publishModels = (providers: ReadonlyArray<ServerProvider>) =>
-        Effect.flatMap(serverSettings.getSettings, (settings) =>
-          picker.publish(settings, providers),
-        );
-
+      const picker = yield* makePicker(serverSettings.getSettings, providerRegistry.getProviders); // fork:block-hidden-models
       const loadServerConfig = Effect.fn("ws.loadServerConfig")(function* (loadOptions: {
         readonly usageLimitsCommand: boolean;
         readonly workspaceSnapshotsOnDemand: boolean;
@@ -2309,8 +2298,8 @@ export const layerServerConfigWsRpc = (options: {
       }) {
         const {
           keybindingsConfig,
-          currentProviders: rawProviders,
-          currentSettings: rawSettings,
+          currentProviders,
+          currentSettings,
           environment,
           auth,
           scratchWorkspaceRoot,
@@ -2334,12 +2323,7 @@ export const layerServerConfigWsRpc = (options: {
             lastEventLoopStall: eventLoopMonitor.latestNoticeableStall,
           },
           { concurrency: "unbounded" },
-        );
-        // fork:block-hidden-models
-        const { providers: currentProviders, settings: currentSettings } = presentModels(
-          rawSettings,
-          rawProviders,
-        );
+        ).pipe(Effect.map(picker.config)); // fork:block-hidden-models
         const commandProviders = loadOptions.usageLimitsCommand
           ? withUsageLimitsCommands(currentProviders, yield* usageLimitSources.current)
           : currentProviders;
@@ -2464,7 +2448,7 @@ export const layerServerConfigWsRpc = (options: {
           }),
         [WS_METHODS.serverGetSettings]: (_input) =>
           // fork:block-hidden-models
-          Effect.map(Effect.flatMap(serverSettings.getSettings, clientSettings), (settings) =>
+          Effect.map(picker.settings, (settings) =>
             ServerSettings.redactServerSettingsForClient(settings, settingsClient),
           ),
         [WS_METHODS.serverUpdateSettings]:
@@ -2481,13 +2465,11 @@ export const layerServerConfigWsRpc = (options: {
                 )
               : undefined;
             const nextPatch = { ...patch, ...(deviceHosts ? { deviceHosts } : {}) };
-            const settings = yield* providerInstanceMutation === undefined
+            const saved = yield* providerInstanceMutation === undefined
               ? serverSettings.updateSettings(nextPatch)
               : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
-            const redacted = ServerSettings.redactServerSettingsForClient(
-              yield* clientSettings(settings),
-              settingsClient,
-            ); // fork:block-hidden-models
+            const settings = yield* picker.clientSettings(saved); // fork:block-hidden-models
+            const redacted = ServerSettings.redactServerSettingsForClient(settings, settingsClient);
             return sparseResult === true &&
               settingsDefaultsDigest === SERVER_SETTINGS_DEFAULTS_DIGEST
               ? { ...redacted, sparseWire: true as const }
@@ -2579,20 +2561,7 @@ export const layerServerConfigWsRpc = (options: {
             if (input.omitProviders === true && (instanceId === undefined || cwd === undefined)) {
               return { providers: [] };
             }
-            // fork:block-hidden-models
-            if (providers.length > 0) {
-              providers = yield* publishModels(providers).pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderSetupError({
-                      instanceId: instanceId ?? providers[0]!.instanceId,
-                      operation: "refresh-models",
-                      detail: "Unable to read server settings.",
-                      cause,
-                    }),
-                ),
-              );
-            }
+            providers = yield* picker.refresh(providers, instanceId); // fork:block-hidden-models
             if (input.workspaceSnapshotsOnDemand !== true) return { providers };
             const commandProviders =
               input.usageLimitsCommand === true
@@ -2713,7 +2682,7 @@ export const layerServerConfigWsRpc = (options: {
                         withMcpFailures,
                       )
                     : updates,
-                Stream.mapEffect(publishModels), // fork:block-hidden-models
+                Stream.mapEffect(picker.publish), // fork:block-hidden-models
                 // Stripped before the de-dupe below, so snapshot-only changes send nothing.
                 Stream.mapEffect((commandProviders) =>
                   workspaceSnapshotsOnDemand
@@ -2770,18 +2739,12 @@ export const layerServerConfigWsRpc = (options: {
                       })),
                     )
                   : Stream.empty;
-              // fork:block-hidden-models
-              const settingsUpdates = pickerSettings(
-                serverConfig.settings,
-                settingsChanges.pipe(
-                  Stream.mapEffect(clientSettings),
-                  Stream.map((settings) =>
-                    ServerSettings.redactServerSettingsForClient(settings, settingsClient),
-                  ),
+              const settingsUpdates = settingsChanges.pipe(
+                Stream.mapEffect(picker.clientSettings), // fork:block-hidden-models
+                Stream.map((settings) =>
+                  ServerSettings.redactServerSettingsForClient(settings, settingsClient),
                 ),
-                pickerChanges,
-                sameJsonValue,
-              ).pipe(
+                pickerChanges(serverConfig.settings), // fork:block-hidden-models
                 Stream.map((settings) => ({
                   version: 1 as const,
                   type: "settingsUpdated" as const,
