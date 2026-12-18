@@ -435,10 +435,9 @@ it.effect(
       });
       const allowedModels = ["gemini-4-neon"];
       const filtered = { allowedModels, binaryPath: "/run/t3-antigravity/agy" };
-      for (const binaryPath of [
-        filtered.binaryPath,
-        "C:\\Users\\test\\AppData\\Local\\t3-server\\antigravity-filter\\current\\agy.exe",
-      ]) {
+      const windows =
+        "C:\\Users\\khair\\AppData\\Local\\t3-server\\antigravity-filter\\current\\agy.exe";
+      for (const binaryPath of [filtered.binaryPath, windows]) {
         expect((yield* launch({ allowedModels, binaryPath })).launched).toMatchObject([
           { modelSelection },
         ]);
@@ -449,6 +448,7 @@ it.effect(
       for (const denied of [
         yield* launch(filtered, "gemini-3.8-flash"),
         yield* launch({ allowedModels }),
+        yield* launch({ ...filtered, binaryPath: windows.slice(3) }),
         yield* launch({ ...filtered, allowedModels: [] }),
       ]) {
         expect(denied.result).toMatchObject({ code: "capability_denied" });

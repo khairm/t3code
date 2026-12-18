@@ -208,14 +208,15 @@ export const presentModels = (
   };
 };
 
-// Only the fleet filter enforces the same list on session/new and resume, before the first prompt.
+// The fleet filter checks the model when Antigravity reports one on session setup or resume.
 const usesAntigravityFilter = (config: unknown) => {
   if (typeof config !== "object" || config === null || !("binaryPath" in config)) return false;
   const path = config.binaryPath;
   return (
     path === "/run/t3-antigravity/agy" ||
     (typeof path === "string" &&
-      path.toLowerCase().endsWith("\\t3-server\\antigravity-filter\\current\\agy.exe"))
+      path.toLowerCase() ===
+        "c:\\users\\khair\\appdata\\local\\t3-server\\antigravity-filter\\current\\agy.exe")
   );
 };
 
