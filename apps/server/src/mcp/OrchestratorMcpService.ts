@@ -128,6 +128,13 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import {
+  checkVisibleModel,
+  readAgentSettings,
+  requireVisibleModel,
+  scheduledTaskRunModel,
+} from "./agentModelSelection.ts";
+import { advertisedClaudeBase, capabilityProviders } from "../provider/hiddenModels.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
@@ -461,7 +468,8 @@ const advertisedModel = (provider: ServerProvider, model: string) =>
   provider.models.find((candidate) => candidate.slug === model) ??
   provider.models.find((candidate) =>
     candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
-  );
+  ) ??
+  advertisedClaudeBase(provider, model); // fork:block-hidden-models
 
 /** Antigravity 1.3 IDs append the thinking level (`gemini-3.8-flash-high`); the agent still accepts them. */
 function antigravitySuffixedModel(provider: ServerProvider, model: string) {
@@ -1571,6 +1579,12 @@ const make = Effect.gen(function* () {
     return selection;
   });
   const secretRequests = yield* SecretRequests.SecretRequests;
+  // fork:block-hidden-models
+  const requireVisible = (selection: ModelSelection) =>
+    checkVisibleModel(selection).pipe(
+      Effect.provideService(ServerSettings.ServerSettingsService, serverSettings),
+      Effect.provideService(ProviderRegistry.ProviderRegistry, providerRegistry),
+    );
 
   const requireCapability = (scope: McpInvocationScope) =>
     scope.capabilities.has("orchestration")
@@ -1889,7 +1903,7 @@ const make = Effect.gen(function* () {
 
   /**
    * The user's top starred model on this instance, else their top visible model. With every model
-   * hidden it falls back to the provider's first model, as before, rather than refusing the call.
+   * hidden it falls back to the provider's first model, which the hidden check then refuses.
    */
   const instanceDefaultModel = Effect.fn("OrchestratorMcpService.instanceDefaultModel")(function* (
     provider: ServerProvider,
@@ -2010,6 +2024,19 @@ const make = Effect.gen(function* () {
       return yield* failure(
         "model_unavailable",
         `Provider ${instanceId} has no model available for inheritance.`,
+      );
+    }
+    // fork:block-hidden-models: explicit, inherited and default models alike; replays start no work.
+    if (input.skipProjectEnablementFilter !== true) {
+      yield* readAgentSettings.pipe(
+        Effect.provideService(ServerSettings.ServerSettingsService, serverSettings),
+        Effect.flatMap((settings) =>
+          Effect.forEach(
+            new Set([requestedModel ?? model, model]),
+            (name) => requireVisibleModel(settings, { instanceId, model: name }, provider),
+            { discard: true },
+          ),
+        ),
       );
     }
     const optionCatalogModel =
@@ -2714,6 +2741,7 @@ const make = Effect.gen(function* () {
       }
       const modelSelection =
         parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project));
+      yield* requireVisible(modelSelection); // fork:block-hidden-models
       const derivedTitle = promptTitle(input.prompt);
       const title =
         firstLineTitle(input.title) ?? (derivedTitle.length > 0 ? derivedTitle : "Scheduled task");
@@ -2867,6 +2895,15 @@ const make = Effect.gen(function* () {
           createdBy: existing.createdBy,
           creationSource: existing.creationSource,
         };
+        // fork:block-hidden-models: enabling or rebinding checks the model its runs will use.
+        const runModel = yield* scheduledTaskRunModel({
+          enabled: upsertInput.enabled,
+          existing,
+          threadId,
+          threadShell: (id) =>
+            threadManagement.getThreadShell(id).pipe(Effect.mapError(threadManagementFailure)),
+        });
+        if (runModel !== undefined) yield* requireVisible(runModel);
         const { task } = yield* scheduledTasks
           .upsert(upsertInput)
           .pipe(
@@ -3182,10 +3219,11 @@ const make = Effect.gen(function* () {
           );
         }
       }
-      const providers = withWorkspaceModels(
+      const workspaceProviders = withWorkspaceModels(
         toScan.length > 0 ? yield* loadProviders : machineProviders,
         cwd,
       );
+      const providers = capabilityProviders(settings, workspaceProviders); // fork:block-hidden-models
       const inherited = parent?.thread.modelSelection;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
@@ -4426,3 +4464,6 @@ export const layer: Layer.Layer<
   | ServerSettings.ServerSettingsService
   | RemoteDelegation.RemoteDelegation
 > = Layer.effect(OrchestratorMcpService, make);
+
+// fork:block-hidden-models: for agentModelSelection.ts.
+export { advertisedModel, antigravitySuffixedModel };

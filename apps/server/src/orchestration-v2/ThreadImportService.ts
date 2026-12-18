@@ -49,6 +49,17 @@ export class ThreadImportProjectMismatchError extends Schema.TaggedError<ThreadI
   }
 }
 
+// fork:block-hidden-models: a failed lookup is not "no thread", so the sender retries.
+/** Whether the thread already landed here could not be read. */
+export class ThreadImportLookupError extends Schema.TaggedError<ThreadImportLookupError>()(
+  "ThreadImportLookupError",
+  { threadId: ThreadId, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return "Could not check whether the thread was already imported.";
+  }
+}
+
 /** A retried import came over another link than the one that moved the thread here. */
 export class ThreadImportOtherLinkError extends Schema.TaggedError<ThreadImportOtherLinkError>()(
   "ThreadImportOtherLinkError",
@@ -61,6 +72,7 @@ export class ThreadImportOtherLinkError extends Schema.TaggedError<ThreadImportO
 
 export type ThreadImportError =
   | ThreadImportWriteError
+  | ThreadImportLookupError
   | ThreadImportOtherLinkError
   | ThreadImportProjectMismatchError;
 
@@ -86,6 +98,8 @@ export class ThreadImportService extends Context.Service<
         readonly linkOrigin: OrchestrationV2LinkOrigin | undefined;
         /** Prepares the thread's checkout, only when this import creates the thread. */
         readonly workspace?: Effect.Effect<ImportedWorkspace, E>;
+        /** fork:block-hidden-models: refuses the model, only when this import creates the thread. */
+        readonly modelCheck?: Effect.Effect<void, E>;
       },
     ) => Effect.Effect<OrchestratorMcpThreadImportResult, ThreadImportError | E>;
   }
@@ -133,9 +147,10 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const existing = yield* threads
           .getThreadShell(threadId)
-          .pipe(Effect.orElseSucceed(() => null));
+          .pipe(Effect.mapError((cause) => new ThreadImportLookupError({ threadId, cause })));
         let landed = existing;
         if (existing === null) {
+          if (input.modelCheck !== undefined) yield* input.modelCheck;
           const workspace = input.workspace === undefined ? undefined : yield* input.workspace;
           const now = yield* DateTime.now;
           const thread: OrchestrationV2AppThread = {

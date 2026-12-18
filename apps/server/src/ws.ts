@@ -230,6 +230,7 @@ import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
+import { makePicker } from "./provider/hiddenModels.ts"; // fork:block-hidden-models
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
@@ -2285,6 +2286,7 @@ export const layerServerConfigWsRpc = (options: {
                 : { ...provider, mcpStartupFailures };
             });
 
+      const picker = yield* makePicker(serverSettings.getSettings, providerRegistry.getProviders); // fork:block-hidden-models
       const loadServerConfig = Effect.fn("ws.loadServerConfig")(function* (loadOptions: {
         readonly usageLimitsCommand: boolean;
         readonly workspaceSnapshotsOnDemand: boolean;
@@ -2321,7 +2323,7 @@ export const layerServerConfigWsRpc = (options: {
             lastEventLoopStall: eventLoopMonitor.latestNoticeableStall,
           },
           { concurrency: "unbounded" },
-        );
+        ).pipe(Effect.map(picker.config)); // fork:block-hidden-models
         const commandProviders = loadOptions.usageLimitsCommand
           ? withUsageLimitsCommands(currentProviders, yield* usageLimitSources.current)
           : currentProviders;
@@ -2445,7 +2447,8 @@ export const layerServerConfigWsRpc = (options: {
             deferOpenDiscovery: false,
           }),
         [WS_METHODS.serverGetSettings]: (_input) =>
-          Effect.map(serverSettings.getSettings, (settings) =>
+          // fork:block-hidden-models
+          Effect.map(picker.settings, (settings) =>
             ServerSettings.redactServerSettingsForClient(settings, settingsClient),
           ),
         [WS_METHODS.serverUpdateSettings]:
@@ -2462,9 +2465,10 @@ export const layerServerConfigWsRpc = (options: {
                 )
               : undefined;
             const nextPatch = { ...patch, ...(deviceHosts ? { deviceHosts } : {}) };
-            const settings = yield* providerInstanceMutation === undefined
+            const saved = yield* providerInstanceMutation === undefined
               ? serverSettings.updateSettings(nextPatch)
               : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
+            const settings = yield* picker.clientSettings(saved); // fork:block-hidden-models
             const redacted = ServerSettings.redactServerSettingsForClient(settings, settingsClient);
             return sparseResult === true &&
               settingsDefaultsDigest === SERVER_SETTINGS_DEFAULTS_DIGEST
@@ -2557,6 +2561,7 @@ export const layerServerConfigWsRpc = (options: {
             if (input.omitProviders === true && (instanceId === undefined || cwd === undefined)) {
               return { providers: [] };
             }
+            providers = yield* picker.refresh(providers, instanceId); // fork:block-hidden-models
             if (input.workspaceSnapshotsOnDemand !== true) return { providers };
             const commandProviders =
               input.usageLimitsCommand === true
@@ -2625,6 +2630,7 @@ export const layerServerConfigWsRpc = (options: {
                 ? Stream.empty
                 : yield* keybindings.subscribeChanges;
               const settingsChanges = yield* serverSettings.subscribeChanges;
+              const pickerChanges = yield* picker.subscribe; // fork:block-hidden-models
               const remoteTargets = yield* Effect.forkScoped(remoteOpenTargets.resolveTargets(), {
                 startImmediately: true,
               });
@@ -2676,6 +2682,7 @@ export const layerServerConfigWsRpc = (options: {
                         withMcpFailures,
                       )
                     : updates,
+                Stream.mapEffect(picker.publish), // fork:block-hidden-models
                 // Stripped before the de-dupe below, so snapshot-only changes send nothing.
                 Stream.mapEffect((commandProviders) =>
                   workspaceSnapshotsOnDemand
@@ -2733,9 +2740,11 @@ export const layerServerConfigWsRpc = (options: {
                     )
                   : Stream.empty;
               const settingsUpdates = settingsChanges.pipe(
+                Stream.mapEffect(picker.clientSettings), // fork:block-hidden-models
                 Stream.map((settings) =>
                   ServerSettings.redactServerSettingsForClient(settings, settingsClient),
                 ),
+                pickerChanges(serverConfig.settings), // fork:block-hidden-models
                 Stream.map((settings) => ({
                   version: 1 as const,
                   type: "settingsUpdated" as const,

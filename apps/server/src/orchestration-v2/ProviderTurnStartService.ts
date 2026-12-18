@@ -54,6 +54,7 @@ import type * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { refuseHiddenModelAtStart } from "../provider/hiddenModels.ts";
 import {
   makeRestoreMissingWorktree,
   ThreadWorktreeRestore,
@@ -1308,6 +1309,34 @@ export const layer: Layer.Layer<
           return;
         }
       }
+      // fork:block-hidden-models: every run starts here; account commands above still run.
+      const modelRefused = yield* refuseHiddenModelAtStart({
+        settings: serverSettings.getSettings,
+        selection: run.modelSelection,
+        willRetry: input.willRetry === true,
+        unreadable: (error) =>
+          settleStartFailure({
+            signal: "hidden-model-check-failure",
+            title: "Could not check the model",
+            error,
+          }),
+        refuse: (failure) =>
+          Effect.flatMap(DateTime.now, (now) =>
+            writeBeforeStart({
+              run,
+              rootNode,
+              attempt,
+              turnItems: projection.turnItems,
+              signal: "hidden-model",
+              status: "failed",
+              now,
+              providerInstanceId: run.providerInstanceId,
+              itemProviderThreadId: providerThread.id,
+              item: { type: "error", title: "Model not allowed", failure },
+            }),
+          ),
+      });
+      if (modelRefused) return;
       const recreateResult = yield* Effect.result(restoreMissingWorktree(projection.thread));
       if (recreateResult._tag === "Failure") {
         if (input.willRetry === true) return yield* recreateResult.failure;

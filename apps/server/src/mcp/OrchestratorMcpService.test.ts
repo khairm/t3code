@@ -4059,23 +4059,14 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             target: { providerInstanceId: peerId },
             expected: { instanceId: peerId, model: "peer-third" },
           },
-          {
-            name: "change provider without a model falls back to the first listed model when every model is hidden",
-            settings: {
-              providerModelPreferences: {
-                [peerId]: {
-                  hiddenModels: [inherited.model, "peer-second", "peer-third"],
-                  modelOrder: [],
-                },
-              },
-            },
-            target: { providerInstanceId: peerId },
-            expected: { instanceId: peerId, model: inherited.model },
-          },
+          // fork:block-hidden-models: an instance with every model hidden now refuses delegation.
           {
             name: "a retry resolves the default from the provider's own order, not the user's star",
             retry: true,
-            settings: { favorites: [{ provider: peerId, model: "peer-third" }] },
+            settings: {
+              favorites: [{ provider: peerId, model: "peer-third" }],
+              providerInstances: { [peerId]: { driver, config: { allowedModels: [] } } },
+            },
             target: { providerInstanceId: peerId },
             expected: { instanceId: peerId, model: inherited.model },
           },

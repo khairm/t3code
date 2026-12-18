@@ -52,6 +52,12 @@ import {
   refuseAgentModePick,
   resolveRuntimeMode,
 } from "../../delegatedTaskModes.ts";
+import {
+  checkVisibleModel,
+  readAgentSettings,
+  requireVisibleModel,
+  validateAgentModelSelection,
+} from "../../agentModelSelection.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
@@ -477,6 +483,7 @@ const launchesThread = McpToolAccess.startsThreads(
       }
       let validatedModelSelection = input.modelSelection;
       if (!replaying && input.modelSelection !== undefined) {
+        yield* checkVisibleModel(input.modelSelection); // fork:block-hidden-models
         const requestedSelection = input.modelSelection;
         const { instanceId, model } = requestedSelection;
         const registry = yield* ProviderRegistry.ProviderRegistry;
@@ -610,6 +617,9 @@ const launchesThread = McpToolAccess.startsThreads(
           message:
             "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
         });
+      // fork:block-hidden-models: an explicit selection was checked above.
+      if (!replaying && input.modelSelection === undefined)
+        yield* checkVisibleModel(modelSelection);
       let startedRuntimeMode =
         projectDefaults !== undefined && input.runtimeMode === undefined
           ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
@@ -824,6 +834,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           supportedRuntimeModes: provider?.supportedRuntimeModes,
         });
         const imports = yield* ThreadImportService.ThreadImportService;
+        const settingsService = yield* ServerSettings.ServerSettingsService;
         const handoffs = yield* HandoffImport.HandoffImport;
         const bundle = input.bundle;
         const workspace =
@@ -849,6 +860,13 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             interactionMode,
             linkOrigin,
             ...(workspace === undefined ? {} : { workspace }),
+            // fork:block-hidden-models: only an import that creates the thread is refused.
+            modelCheck: readAgentSettings.pipe(
+              Effect.provideService(ServerSettings.ServerSettingsService, settingsService),
+              Effect.flatMap((settings) =>
+                requireVisibleModel(settings, input.modelSelection, provider),
+              ),
+            ),
           })
           .pipe(
             Effect.mapError((error) =>
@@ -951,11 +969,27 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
     // registered workspace is still refused.
     { linkedCallers: "allowed" },
   ),
-  t3_project_update: McpToolAccess.writesEnvironment((input) =>
+  t3_project_update: McpToolAccess.writesEnvironment((input, check) =>
     Effect.gen(function* () {
       const projects = yield* Project.ProjectService;
+      // fork:block-hidden-models: checked as t3_thread_configure checks a thread's model.
+      const defaultModelSelection =
+        input.defaultModelSelection == null
+          ? input.defaultModelSelection
+          : yield* validateAgentModelSelection({
+              selection: input.defaultModelSelection,
+              cwd: Option.getOrUndefined(
+                yield* projects.getById(input.projectId).pipe(Effect.mapError(projectFailure)),
+              )?.workspaceRoot,
+              callerRuntimeMode: (yield* check).limits.runtimeMode,
+              held: undefined,
+            });
       const updated = yield* projects
-        .update({ ...input, commandId: yield* newCommandId() })
+        .update({
+          ...input,
+          ...(defaultModelSelection === undefined ? {} : { defaultModelSelection }),
+          commandId: yield* newCommandId(),
+        })
         .pipe(Effect.mapError(projectFailure));
       return (yield* withSavedProjectSettings)(updated);
     }),
