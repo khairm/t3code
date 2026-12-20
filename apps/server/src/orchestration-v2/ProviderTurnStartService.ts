@@ -54,6 +54,7 @@ import type * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { codexModelRefusal, isCodexThread } from "../provider/forkCodexAllowedModels.ts";
 import {
   makeRestoreMissingWorktree,
   ThreadWorktreeRestore,
@@ -1307,6 +1308,14 @@ export const layer: Layer.Layer<
           });
           return;
         }
+      }
+      if (isCodexThread(providerThread)) {
+        const refusal = codexModelRefusal(
+          yield* serverSettings.getSettings,
+          serverSettings.managedPolicy,
+          run.modelSelection,
+        );
+        if (refusal) return yield* settleStartFailure(refusal); // fork:codex-allowed-models
       }
       const recreateResult = yield* Effect.result(restoreMissingWorktree(projection.thread));
       if (recreateResult._tag === "Failure") {

@@ -6,3 +6,6 @@ fork:mcp-oauth-session-ttl apps/server/src/auth/EnvironmentAuth.test.ts
 fork:mcp-oauth-session-ttl apps/server/src/auth/McpOAuth.test.ts
 fork:mcp-oauth-session-ttl docs/user/outside-agents.md
 fork:knip-script-entries knip.jsonc
+fork:codex-allowed-models apps/server/src/provider/forkCodexAllowedModels.ts
+fork:codex-allowed-models apps/server/src/provider/forkCodexAllowedModels.test.ts
+fork:codex-allowed-models apps/server/src/orchestration-v2/ProviderTurnStartService.ts
