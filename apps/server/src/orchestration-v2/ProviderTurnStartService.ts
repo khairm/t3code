@@ -54,7 +54,7 @@ import type * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { codexModelRefusal, isCodexThread } from "../provider/forkCodexAllowedModels.ts"; // fork:codex-allowed-models
+import { codexModelRefusal, isCodexThread } from "../provider/forkCodexAllowedModels.ts";
 import {
   makeRestoreMissingWorktree,
   ThreadWorktreeRestore,

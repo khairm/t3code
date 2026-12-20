@@ -1,10 +1,9 @@
 // fork:codex-allowed-models Codex chat runs may only use models on their policy-locked instance's allowedModels list.
-import {
-  isManagedSettingPath,
-  type ManagedPolicySummary,
-  type ModelSelection,
-  type OrchestrationV2ProviderThread,
-  type ServerSettings,
+import type {
+  ManagedPolicySummary,
+  ModelSelection,
+  OrchestrationV2ProviderThread,
+  ServerSettings,
 } from "@t3tools/contracts";
 
 const refuse = (signal: string, title: string, message: string) => ({
@@ -23,7 +22,12 @@ export const codexModelRefusal = (
   managedPolicy: Pick<ManagedPolicySummary, "lockedSettings"> | undefined,
   { instanceId, model }: Pick<ModelSelection, "instanceId" | "model">,
 ) => {
-  if (!isManagedSettingPath(managedPolicy, `providerInstances.${instanceId}`)) {
+  const locked = managedPolicy?.lockedSettings ?? [];
+  if (
+    !locked.some(
+      (path) => path === "providerInstances" || path === `providerInstances.${instanceId}`,
+    )
+  ) {
     return refuse(
       "codex-allowed-models-unlocked",
       "Allowed models list missing",
