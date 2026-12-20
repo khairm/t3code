@@ -1,0 +1,50 @@
+// fork:codex-allowed-models Codex chat runs may only use models on their policy-locked instance's allowedModels list.
+import {
+  isManagedSettingPath,
+  type ManagedPolicySummary,
+  type ModelSelection,
+  type OrchestrationV2ProviderThread,
+  type ServerSettings,
+} from "@t3tools/contracts";
+
+const refuse = (signal: string, title: string, message: string) => ({
+  signal,
+  title,
+  error: new Error(message),
+  message,
+});
+
+export const isCodexThread = (
+  providerThread: Pick<OrchestrationV2ProviderThread, "driver" | "nativeThreadRef">,
+): boolean => (providerThread.nativeThreadRef?.driver ?? providerThread.driver) === "codex";
+
+export const codexModelRefusal = (
+  settings: Pick<ServerSettings, "providerInstances">,
+  managedPolicy: Pick<ManagedPolicySummary, "lockedSettings"> | undefined,
+  { instanceId, model }: Pick<ModelSelection, "instanceId" | "model">,
+) => {
+  if (!isManagedSettingPath(managedPolicy, `providerInstances.${instanceId}`)) {
+    return refuse(
+      "codex-allowed-models-unlocked",
+      "Allowed models list missing",
+      `${instanceId} is not locked by the T3 managed policy, so no Codex model can run on it.`,
+    );
+  }
+  const config = settings.providerInstances[instanceId]?.config as
+    | { readonly allowedModels?: unknown }
+    | undefined;
+  const allowed = config?.allowedModels;
+  if (!Array.isArray(allowed) || !allowed.every((entry) => typeof entry === "string")) {
+    return refuse(
+      "codex-allowed-models-missing",
+      "Allowed models list missing",
+      `T3 has no valid allowedModels list for ${instanceId}, so no Codex model can run. Check the T3 managed policy.`,
+    );
+  }
+  if (allowed.includes(model)) return undefined;
+  return refuse(
+    "codex-model-not-allowed",
+    "Model not allowed",
+    `${model} is not allowed. Pick another model. Allowed: ${allowed.join(", ")}.`,
+  );
+};
