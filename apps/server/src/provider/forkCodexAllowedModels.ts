@@ -49,6 +49,6 @@ export const codexModelRefusal = (
   return refuse(
     "codex-model-not-allowed",
     "Model not allowed",
-    `${model} is not allowed. Pick another model. Allowed: ${allowed.join(", ")}.`,
+    `${model} is not allowed. Pick another model. Allowed: ${allowed.join(", ") || "none"}.`,
   );
 };
