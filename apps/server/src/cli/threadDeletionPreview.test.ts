@@ -395,22 +395,23 @@ it.live(
           readonly stdout: ReadonlyArray<string>;
           readonly stderr: string;
         },
-        message = "",
+        message: string,
       ) => {
+        assert.isNotEmpty(message);
         assert.notEqual(result.code, 0);
         assert.deepEqual(result.stdout, []);
         assert.include(result.stderr, message);
       };
       const refused = (
         args: ReadonlyArray<string>,
-        message = "",
+        message: string,
         input = '{"contentTables":true}\n',
       ) =>
         Effect.scoped(Effect.flatMap(spawnPreview(args), (preview) => preview.finish(input))).pipe(
           Effect.map((result) => assertRefused(result, message)),
         );
       const stopped = listing(home);
-      yield* refused(["--base-dir", home]);
+      yield* refused(["--base-dir", home], "-wal is missing: no T3 server has the database open.");
       assert.deepEqual(listing(home), stopped);
 
       const writer = yield* Effect.acquireRelease(
