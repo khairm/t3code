@@ -18,6 +18,7 @@ import {
   ProjectId,
   RunId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2AppThread,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -30,22 +31,30 @@ import * as SqlClient from "effect/sql/SqlClient";
 import packageJson from "../../package.json" with { type: "json" };
 import {
   makeMessage,
+  makeRun,
   makeThread,
   messageUpdatedEvent,
+  runEvent,
   TEST_MODEL_SELECTION,
   TEST_PROVIDER_DRIVER,
   TEST_PROVIDER_INSTANCE_ID,
   threadCreatedEvent,
+  turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import { BUILD_MIGRATION_HEAD } from "../persistence/Migrations.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import {
+  THREAD_HISTORY_PAGE_POLICY,
+  THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+} from "../orchestration-v2/threadHistoryPaging.ts";
 
 const serverDir = NodePath.resolve(import.meta.dirname, "../..");
 const instanceId = TEST_PROVIDER_INSTANCE_ID;
@@ -128,6 +137,85 @@ const withContent = (thread: OrchestrationV2AppThread) => [
     makeMessage(thread.id, MessageId.make(`message:${thread.id}`), thread.createdAt),
   ),
 ];
+
+const openTask = (parent: OrchestrationV2AppThread, child: OrchestrationV2AppThread) =>
+  ({
+    id: EventId.make("event:preview:open-task"),
+    type: "subagent.updated",
+    threadId: parent.id,
+    occurredAt: parent.createdAt,
+    payload: {
+      id: NodeId.make("subagent:preview"),
+      threadId: parent.id,
+      runId: null,
+      parentNodeId: NodeId.make("node:preview"),
+      origin: "provider_native",
+      createdBy: "agent",
+      driver: TEST_PROVIDER_DRIVER,
+      providerInstanceId: instanceId,
+      providerThreadId: null,
+      childThreadId: child.id,
+      nativeTaskRef: null,
+      prompt: "Task",
+      progress: "Working",
+      title: "Task",
+      model: null,
+      status: "running",
+      result: null,
+      startedAt: parent.createdAt,
+      completedAt: null,
+      updatedAt: parent.createdAt,
+    },
+  }) as const;
+// A finished turn, so the thread can be forked and its history shown.
+const withTurn = (thread: OrchestrationV2AppThread) => {
+  const run = makeRun(thread.id, RunId.make(`run:${thread.id}`), thread.createdAt);
+  const message = makeMessage(thread.id, MessageId.make(`message:${thread.id}`), thread.createdAt, {
+    runId: run.id,
+  });
+  return [
+    runEvent(`event:preview:${thread.id}:run`, "run.created", run),
+    messageUpdatedEvent(`event:preview:${thread.id}:message`, message),
+    turnItemUpdatedEvent(`event:preview:${thread.id}:item`, {
+      id: TurnItemId.make(`item:${thread.id}`),
+      type: "assistant_message",
+      threadId: thread.id,
+      runId: run.id,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed",
+      title: null,
+      messageId: message.id,
+      text: message.text,
+      streaming: false,
+      startedAt: thread.createdAt,
+      completedAt: thread.createdAt,
+      updatedAt: thread.createdAt,
+    }),
+  ];
+};
+// T3's own delete, the work it queues, then its sweep.
+const deleteAndPurge = Effect.fnUntraced(function* (threadId: ThreadId) {
+  yield* (yield* Orchestrator.OrchestratorV2).dispatch({
+    type: "thread.delete",
+    commandId: CommandId.make(`delete:${threadId}`),
+    threadId,
+  });
+  yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+  yield* (yield* ProjectionMaintenance.ProjectionMaintenanceV2).pruneEventStore(Effect.void);
+});
+// The windowed read T3 opens a chat with.
+const openChat = Effect.fnUntraced(function* (threadId: ThreadId) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  return (yield* orchestrator.getThreadSnapshotWindow(threadId, {
+    rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+    userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+  })).projection;
+});
 
 it.live("answers what T3's own delete and purge then do, beside a live server", () =>
   Effect.gen(function* () {
@@ -279,34 +367,7 @@ it.live("answers what T3's own delete and purge then do, beside a live server", 
       yield* sink.write({
         events: [
           transfer("merge_back", live2.id, threads.mergeSource.id, live2.id, "pending"),
-          {
-            id: EventId.make("event:preview:open-task"),
-            type: "subagent.updated",
-            threadId: openTaskParent.id,
-            occurredAt: now,
-            payload: {
-              id: NodeId.make("subagent:preview"),
-              threadId: openTaskParent.id,
-              runId: null,
-              parentNodeId: NodeId.make("node:preview"),
-              origin: "provider_native",
-              createdBy: "agent",
-              driver: TEST_PROVIDER_DRIVER,
-              providerInstanceId: instanceId,
-              providerThreadId: null,
-              childThreadId: openTaskChild.id,
-              nativeTaskRef: null,
-              prompt: "Task",
-              progress: "Working",
-              title: "Task",
-              model: null,
-              status: "running",
-              result: null,
-              startedAt: now,
-              completedAt: null,
-              updatedAt: now,
-            },
-          },
+          openTask(openTaskParent, openTaskChild),
         ],
       });
       yield* sql`
@@ -376,6 +437,95 @@ it.live("answers what T3's own delete and purge then do, beside a live server", 
       assert.equal((yield* frozen.finish()).code, 0);
       assert.deepEqual(listing(copies), ["copy.sqlite", "home"]);
     }).pipe(Effect.provide(harness(dbPath)));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("a live fork still shows its history after its deleted sources' purge is held", () =>
+  Effect.gen(function* () {
+    const home = yield* tempDir("t3-deletion-preview-fork-");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const root = makeThread(ThreadId.make("thread:preview:root"), now);
+      const middle = ThreadId.make("thread:preview:middle");
+      const tip = ThreadId.make("thread:preview:tip");
+      const fork = Effect.fnUntraced(function* (
+        sourceThreadId: ThreadId,
+        targetThreadId: ThreadId,
+      ) {
+        yield* orchestrator.dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make(`fork:${targetThreadId}`),
+          createdBy: "user",
+          creationSource: "web",
+          sourceThreadId,
+          targetThreadId,
+          sourcePoint: { type: "run", runId: RunId.make(`run:${sourceThreadId}`) },
+        });
+        yield* sink.write({
+          events: withTurn((yield* orchestrator.getThreadProjection(targetThreadId)).thread),
+        });
+      });
+      yield* sink.write({ events: [created(root), ...withTurn(root)] });
+      yield* fork(root.id, middle);
+      yield* fork(middle, tip);
+      const before = (yield* openChat(tip)).visibleTurnItems;
+      assert.deepEqual(
+        before.flatMap((row) =>
+          row.item.type === "assistant_message" ? [[row.visibility, row.item.text]] : [],
+        ),
+        [
+          ["inherited", `Message message:${root.id}`],
+          ["inherited", `Message message:${middle}`],
+          ["local", `Message message:${tip}`],
+        ],
+      );
+
+      for (const threadId of [middle, root.id]) {
+        yield* deleteAndPurge(threadId);
+        assert.isNotNull((yield* orchestrator.getThreadProjection(threadId)).thread.deletedAt);
+      }
+      assert.deepEqual((yield* openChat(tip)).visibleTurnItems, before);
+    }).pipe(Effect.provide(harness(dbPathOf(home))));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("a live parent still shows its task open after its helper is deleted", () =>
+  Effect.gen(function* () {
+    const home = yield* tempDir("t3-deletion-preview-task-");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const openTaskParent = makeThread(ThreadId.make("thread:preview:task-parent"), now);
+      const openTaskChild = makeThread(ThreadId.make("thread:preview:task-child"), now, {
+        lineage: {
+          parentThreadId: openTaskParent.id,
+          rootThreadId: openTaskParent.id,
+          relationshipToParent: "subagent",
+        },
+      });
+      yield* sink.write({
+        events: [
+          ...[openTaskParent, openTaskChild].flatMap(withContent),
+          openTask(openTaskParent, openTaskChild),
+        ],
+      });
+      const { messages } = yield* orchestrator.getThreadProjection(openTaskChild.id);
+      assert.lengthOf(messages, 1);
+
+      yield* deleteAndPurge(openTaskChild.id);
+      const parent = yield* openChat(openTaskParent.id);
+      assert.deepEqual(
+        parent.subagents.map((task) => [task.childThreadId, task.status, task.completedAt]),
+        [[openTaskChild.id, "running", null]],
+      );
+      const child = yield* orchestrator.getThreadProjection(openTaskChild.id);
+      assert.isNotNull(child.thread.deletedAt);
+      assert.equal(child.thread.title, openTaskChild.title);
+      assert.deepEqual(child.messages, messages);
+    }).pipe(Effect.provide(harness(dbPathOf(home))));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
