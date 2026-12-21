@@ -8,3 +8,9 @@ fork:mcp-oauth-session-ttl docs/user/outside-agents.md
 fork:mcp-machine-thread-list-unpaged apps/server/src/mcp/OrchestratorMcpService.ts
 fork:mcp-machine-thread-list-unpaged apps/server/src/mcp/OrchestratorMcpService.test.ts
 fork:mcp-machine-thread-list-unpaged docs/user/outside-agents.md
+fork:thread-deletion-preview apps/server/src/orchestration-v2/Orchestrator.ts
+fork:thread-deletion-preview apps/server/src/orchestration-v2/ProjectionMaintenance.ts
+fork:thread-deletion-preview apps/server/src/cli/thread.ts
+fork:thread-deletion-preview apps/server/src/orchestration-v2/ThreadDeletionPreview.ts
+fork:thread-deletion-preview apps/server/src/cli/threadDeletionPreview.ts
+fork:thread-deletion-preview apps/server/src/cli/threadDeletionPreview.test.ts

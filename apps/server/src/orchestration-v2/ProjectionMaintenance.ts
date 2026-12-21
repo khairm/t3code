@@ -14,6 +14,7 @@ import {
   EVENT_LOG_PRUNED_THROUGH,
 } from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { exposePurgeableThreads } from "./ThreadDeletionPreview.ts"; // fork:thread-deletion-preview
 
 export class ProjectionMaintenanceError extends Schema.TaggedError<ProjectionMaintenanceError>()(
   "ProjectionMaintenanceError",
@@ -897,6 +898,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       ),
     );
 
+    yield* exposePurgeableThreads(purgeableThreads);
     return ProjectionMaintenanceV2.of({ pruneEventStore, purgeDeletedThread });
   }),
 );
