@@ -4575,6 +4575,28 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
     capabilities: new Set(["orchestration"]),
     issuedAt: 1,
   };
+  // fork:mcp-machine-thread-list-unpaged: the size cap holds only for a chat, here or linked.
+  const callerThreadId = ThreadId.make("thread:caller");
+  const inChat: McpInvocationScope = {
+    ...client,
+    thread: {
+      threadId: callerThreadId,
+      providerSessionId: "session:caller",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+    },
+  };
+  const linkedChat: McpInvocationScope = {
+    ...client,
+    client: {
+      ...client.client!,
+      linked: true,
+      senderThread: {
+        environmentId: EnvironmentId.make("environment:laptop"),
+        threadId: ThreadId.make("thread:laptop"),
+        title: "Laptop",
+      },
+    },
+  };
   const shell = (
     id: string,
     projectId: string,
@@ -4745,6 +4767,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
               makeShellSnapshot(withShells.filter((thread) => threadIds.includes(thread.id))),
             );
           },
+          getThreadRecords: () => Effect.succeed(makeThreadProjection(callerThreadId)),
         }),
     });
     return Effect.gen(function* () {
@@ -4753,7 +4776,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
       let pages = 0;
       let cursor: number | null = 0;
       while (cursor !== null) {
-        const page: OrchestratorMcpThreadListResult = yield* mcp.listThreads(client, {
+        const page: OrchestratorMcpThreadListResult = yield* mcp.listThreads(inChat, {
           allProjects: true,
           limit: 100,
           cursor,
@@ -4768,6 +4791,32 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
       assert.deepStrictEqual(
         listed,
         withShells.map((thread) => thread.id),
+      );
+    }).pipe(Effect.provide(paged));
+  });
+
+  it.effect("caps a linked chat's page but gives a client outside any chat every row", () => {
+    const threads = Array.from({ length: 100 }, (_, index) =>
+      shell(`thread:paged-${index}`, "project:paged", false),
+    );
+    const paged = layerOrchestratorMcp({
+      wrapThreads: (real) =>
+        ThreadManagementService.ThreadManagementService.of({
+          ...real,
+          listProjectThreads: () => Effect.succeed(threads),
+          getShellSnapshot: () => Effect.succeed(makeShellSnapshot(threads)),
+        }),
+    });
+    return Effect.gen(function* () {
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const linked = yield* mcp.listThreads(linkedChat, { allProjects: true, limit: 100 });
+      assert.isAtMost(Buffer.byteLength(JSON.stringify(linked), "utf8"), 30_000);
+      assert.equal(linked.nextCursor, linked.threads.length);
+      const outside = yield* mcp.listThreads(client, { allProjects: true, limit: 100 });
+      assert.isAbove(Buffer.byteLength(JSON.stringify(outside), "utf8"), 30_000);
+      assert.deepStrictEqual(
+        [outside.threads.map((thread) => thread.threadId), outside.total, outside.nextCursor],
+        [threads.map((thread) => thread.id), 100, null],
       );
     }).pipe(Effect.provide(paged));
   });

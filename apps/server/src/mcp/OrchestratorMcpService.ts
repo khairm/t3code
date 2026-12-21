@@ -4088,7 +4088,11 @@ const make = Effect.gen(function* () {
       }
       const currentThreadId = parent?.thread.id ?? null;
       const rows = page.map((shell) => listItemFromShell(scope, shell, nowMs));
-      const kept = threadListRowsWithinBudget({ projectId, currentThreadId, total }, rows);
+      // fork:mcp-machine-thread-list-unpaged: a client outside any chat gets every row up to `limit`.
+      const kept =
+        parent === undefined && scope.client?.senderThread === undefined
+          ? rows.length
+          : threadListRowsWithinBudget({ projectId, currentThreadId, total }, rows);
       // A page cut short for size resumes at the first thread left out.
       const leftOut = page.at(kept);
       const resumeAt =
