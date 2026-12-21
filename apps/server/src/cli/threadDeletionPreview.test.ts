@@ -231,8 +231,7 @@ it.live("answers what T3's own delete and purge then do, beside a live server", 
       assert.equal(before.version, packageJson.version);
       assert.sameMembers(before.cascade[id("parent")], [id("side"), id("helper"), id("nested")]);
       assert.deepEqual(before.cascade[id("fork")], []);
-      assert.isNull(before.cascade[id("missing")]);
-      assert.isTrue(Object.hasOwn(before.cascade, proto));
+      for (const threadId of [id("missing"), proto]) assert.isNull(before.cascade[threadId]);
 
       yield* orchestrator.dispatch({
         type: "thread.delete",
@@ -342,7 +341,6 @@ it.live("answers what T3's own delete and purge then do, beside a live server", 
       assert.sameMembers([...pending, ...heldNow], [...deletedNow, ...asked]);
       assert.sameMembers(first.purge.pending, pending);
       for (const threadId of [live2.id, id("missing"), proto]) {
-        assert.isTrue(Object.hasOwn(first.purge.asked, threadId));
         assert.isNull(first.purge.asked[threadId]);
       }
 
@@ -391,12 +389,28 @@ it.live(
         SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer)),
       ).pipe(Effect.scoped);
 
-      const refused = (args: ReadonlyArray<string>, input = '{"contentTables":true}\n') =>
-        Effect.scoped(Effect.flatMap(spawnPreview(args), (preview) => preview.finish(input)));
+      const assertRefused = (
+        result: {
+          readonly code: number | null;
+          readonly stdout: ReadonlyArray<string>;
+          readonly stderr: string;
+        },
+        message = "",
+      ) => {
+        assert.notEqual(result.code, 0);
+        assert.deepEqual(result.stdout, []);
+        assert.include(result.stderr, message);
+      };
+      const refused = (
+        args: ReadonlyArray<string>,
+        message = "",
+        input = '{"contentTables":true}\n',
+      ) =>
+        Effect.scoped(Effect.flatMap(spawnPreview(args), (preview) => preview.finish(input))).pipe(
+          Effect.map((result) => assertRefused(result, message)),
+        );
       const stopped = listing(home);
-      const noServer = yield* refused(["--base-dir", home]);
-      assert.notEqual(noServer.code, 0);
-      assert.deepEqual(noServer.stdout, []);
+      yield* refused(["--base-dir", home]);
       assert.deepEqual(listing(home), stopped);
 
       const writer = yield* Effect.acquireRelease(
@@ -407,15 +421,9 @@ it.live(
         }),
         (db) => Effect.sync(() => db.close()),
       );
-      for (const [args, input] of [
-        [["--base-dir", home], '{"cascade":[],"extra":1}\n'],
-        [["--base-dir", home], "\n"],
-        [["--base-dir", home, "--db-file", dbPath], undefined],
-      ] as const) {
-        const result = yield* refused(args, input);
-        assert.notEqual(result.code, 0);
-        assert.deepEqual(result.stdout, []);
-      }
+      yield* refused(["--base-dir", home], "Malformed", '{"cascade":[],"extra":1}\n');
+      yield* refused(["--base-dir", home], "Malformed", "\n");
+      yield* refused(["--base-dir", home, "--db-file", dbPath], "only one");
 
       // A running process checks the migration level in every request.
       const live = yield* spawnPreview(["--base-dir", home]);
@@ -426,10 +434,7 @@ it.live(
         .get(BUILD_MIGRATION_HEAD)!.name as string;
       const older = `DELETE FROM effect_sql_migrations WHERE migration_id = ${BUILD_MIGRATION_HEAD}`;
       writer.exec(older);
-      const moved = yield* live.finish('{"contentTables":true}\n');
-      assert.notEqual(moved.code, 0);
-      assert.deepEqual(moved.stdout, []);
-      assert.include(moved.stderr, "migration");
+      assertRefused(yield* live.finish('{"contentTables":true}\n'), "migration");
 
       for (const change of [
         older,
@@ -439,10 +444,7 @@ it.live(
         writer.exec(change);
         const files = listing(home);
         const [db, wal] = [hash(dbPath), hash(`${dbPath}-wal`)];
-        const result = yield* refused(["--base-dir", home]);
-        assert.notEqual(result.code, 0);
-        assert.deepEqual(result.stdout, []);
-        assert.include(result.stderr, "migration");
+        yield* refused(["--base-dir", home], "migration");
         assert.deepEqual(listing(home), files);
         assert.deepEqual([hash(dbPath), hash(`${dbPath}-wal`)], [db, wal]);
       }
@@ -455,14 +457,8 @@ it.live(
       NodeFS.mkdirSync(NodePath.dirname(lone), { recursive: true });
       NodeFS.writeFileSync(lone, "");
       NodeFS.writeFileSync(`${lone}-wal`, "");
-      for (const [args, message] of [
-        [["--db-file", dbPath], "-wal"],
-        [["--db-file", link], "-wal"],
-        [["--base-dir", NodePath.join(links, "home")], "-shm is missing"],
-      ] as const) {
-        const result = yield* refused(args);
-        assert.notEqual(result.code, 0);
-        assert.include(result.stderr, message);
-      }
+      yield* refused(["--db-file", dbPath], "has a -wal");
+      yield* refused(["--db-file", link], "has a -wal");
+      yield* refused(["--base-dir", NodePath.join(links, "home")], "-shm is missing");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
