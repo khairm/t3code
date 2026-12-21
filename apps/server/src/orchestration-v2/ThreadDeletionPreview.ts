@@ -11,7 +11,7 @@ import type { ProjectionStoreV2Shape } from "./ProjectionStore.ts";
 
 export const makeDeletionCascade = <E>(
   projectionStore: ProjectionStoreV2Shape,
-  projectionError: (threadId: ThreadId, cause: unknown) => E,
+  OrchestratorProjectionError: new (args: { threadId: ThreadId; cause: unknown }) => E,
 ) => {
   const liveSideChatIds = Effect.fn("Orchestrator.liveSideChatIds")(
     function* (threadId: ThreadId) {
@@ -32,7 +32,8 @@ export const makeDeletionCascade = <E>(
       }
       return sideChatIds;
     },
-    (effect, threadId) => effect.pipe(Effect.mapError((cause) => projectionError(threadId, cause))),
+    (effect, threadId) =>
+      effect.pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
   );
 
   const liveDeletionCascadeIds = Effect.fn("Orchestrator.liveDeletionCascadeIds")(function* (
@@ -41,7 +42,7 @@ export const makeDeletionCascade = <E>(
     const sideChatIds = yield* liveSideChatIds(threadId);
     const nested = yield* projectionStore
       .listLiveNestedThreads(threadId)
-      .pipe(Effect.mapError((cause) => projectionError(threadId, cause)));
+      .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
     const visited = new Set([threadId, ...sideChatIds]);
     const queue = [threadId, ...sideChatIds];
     for (let index = 0; index < queue.length; index += 1) {

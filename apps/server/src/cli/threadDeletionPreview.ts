@@ -31,8 +31,6 @@ export class ThreadDeletionPreviewError extends Schema.TaggedError<ThreadDeletio
   override readonly [Runtime.errorReported] = false;
 }
 
-const isPreviewError = Schema.is(ThreadDeletionPreviewError);
-
 const Request = Schema.Struct({
   cascade: Schema.optional(Schema.Array(ThreadId)),
   purge: Schema.optional(Schema.Array(ThreadId)),
@@ -48,6 +46,18 @@ interface Flags {
   readonly dbFile: string | undefined;
 }
 
+class ThreadReadError extends Schema.TaggedError<ThreadReadError>()("ThreadReadError", {
+  threadId: ThreadId,
+  cause: Schema.optional(Schema.Defect()),
+}) {
+  override readonly [Runtime.errorReported] = false;
+  override get message(): string {
+    return `Could not read thread ${this.threadId}.`;
+  }
+}
+
+const isPreviewError = Schema.is(Schema.Union([ThreadDeletionPreviewError, ThreadReadError]));
+
 const refuse = (message: string) => Effect.fail(new ThreadDeletionPreviewError({ message }));
 
 const openDatabase = Effect.fn("cli.thread.deletionPreview.open")(function* (flags: Flags) {
@@ -56,8 +66,12 @@ const openDatabase = Effect.fn("cli.thread.deletionPreview.open")(function* (fla
   if (flags.baseDir !== undefined && flags.dbFile !== undefined) {
     return yield* refuse("Pass only one of --base-dir and --db-file.");
   }
+  if ([flags.baseDir, flags.dbFile].some((flag) => flag?.trim() === "")) {
+    return yield* refuse("--base-dir and --db-file must not be blank.");
+  }
+  // SQLite keeps the -wal and -shm beside a link's target.
   if (flags.dbFile !== undefined) {
-    const dbFile = path.resolve(flags.dbFile);
+    const dbFile = yield* fs.realPath(path.resolve(flags.dbFile));
     // Immutable reads skip the WAL, so a copy with one would answer from stale pages.
     const wal = `${dbFile}-wal`;
     if ((yield* fs.exists(wal)) && (yield* fs.stat(wal)).size > 0) {
@@ -67,9 +81,10 @@ const openDatabase = Effect.fn("cli.thread.deletionPreview.open")(function* (fla
     return { dbPath: dbFile, filename: `${url.href}?immutable=1`, live: false };
   }
   if (flags.baseDir === undefined) return yield* refuse("Pass --base-dir or --db-file.");
-  const { dbPath } = yield* deriveServerPaths(yield* resolveBaseDir(flags.baseDir), undefined, {
+  const paths = yield* deriveServerPaths(yield* resolveBaseDir(flags.baseDir), undefined, {
     baseDirIsExplicit: true,
   });
+  const dbPath = yield* fs.realPath(paths.dbPath);
   // A read-only open of a WAL database with no -wal or -shm creates them.
   for (const suffix of ["-wal", "-shm"]) {
     if (!(yield* fs.exists(`${dbPath}${suffix}`))) {
@@ -102,15 +117,18 @@ const run = Effect.fn("cli.thread.deletionPreview")(function* (flags: Flags) {
   );
   // T3's read-only client sets no busy timeout; the live server may hold the write lock.
   if (database.live) yield* sql`PRAGMA busy_timeout = 5000`;
-  const { latest, preview } = yield* Migrations.checkMigrations().pipe(
-    Effect.provideService(SqlClient.SqlClient, sql),
-    Effect.mapError((cause) => new ThreadDeletionPreviewError({ message: cause.message, cause })),
-  );
-  if (preview || latest !== Migrations.BUILD_MIGRATION_HEAD) {
-    return yield* refuse(
-      `${database.dbPath} is at migration ${latest}${preview ? " (preview)" : ""}; this build reads only migration ${Migrations.BUILD_MIGRATION_HEAD}.`,
+  const requireMigrationHead = Effect.gen(function* () {
+    const { latest, preview } = yield* Migrations.checkMigrations().pipe(
+      Effect.provideService(SqlClient.SqlClient, sql),
+      Effect.mapError((cause) => new ThreadDeletionPreviewError({ message: cause.message, cause })),
     );
-  }
+    if (preview || latest !== Migrations.BUILD_MIGRATION_HEAD) {
+      return yield* refuse(
+        `${database.dbPath} is at migration ${latest}${preview ? " (preview)" : ""}; this build reads only migration ${Migrations.BUILD_MIGRATION_HEAD}.`,
+      );
+    }
+  });
+  yield* requireMigrationHead;
 
   const received = yield* Ref.make(Option.none<PurgeableThreads>());
   const services = yield* Layer.build(
@@ -126,16 +144,12 @@ const run = Effect.fn("cli.thread.deletionPreview")(function* (flags: Flags) {
     return yield* Effect.die("ProjectionMaintenance did not hand over its purge check.");
   }
   const projectionStore = Context.get(services, ProjectionStore.ProjectionStoreV2);
-  const { liveDeletionCascadeIds } = makeDeletionCascade(
-    projectionStore,
-    (threadId, cause) =>
-      new ThreadDeletionPreviewError({ message: `Could not read thread ${threadId}.`, cause }),
-  );
+  const { liveDeletionCascadeIds } = makeDeletionCascade(projectionStore, ThreadReadError);
   const deletedAt = (threadId: ThreadId) =>
     projectionStore.findThread(threadId).pipe(Effect.map((thread) => thread?.deletedAt));
 
   const cascade = Effect.fnUntraced(function* (threadIds: ReadonlyArray<ThreadId>) {
-    const answers: Record<string, ReadonlyArray<ThreadId> | null> = {};
+    const answers: Record<string, ReadonlyArray<ThreadId> | null> = Object.create(null);
     for (const threadId of threadIds) {
       answers[threadId] =
         (yield* deletedAt(threadId)) === null ? yield* liveDeletionCascadeIds(threadId) : null;
@@ -147,7 +161,7 @@ const run = Effect.fn("cli.thread.deletionPreview")(function* (flags: Flags) {
   const purge = Effect.fnUntraced(function* (threadIds: ReadonlyArray<ThreadId>) {
     const pending = (yield* purgeable(undefined)).map((row) => row.thread_id);
     const sweep = new Set(pending);
-    const asked: Record<string, "pending" | "done" | "held" | null> = {};
+    const asked: Record<string, "pending" | "done" | "held" | null> = Object.create(null);
     for (const threadId of threadIds) {
       if (sweep.has(threadId)) {
         asked[threadId] = "pending";
@@ -186,6 +200,7 @@ const run = Effect.fn("cli.thread.deletionPreview")(function* (flags: Flags) {
     if (Object.keys(request).length === 0) return yield* refuse("The request asks for nothing.");
     return yield* sql.withTransaction(
       Effect.gen(function* () {
+        yield* requireMigrationHead;
         return {
           version: packageJson.version,
           ...(request.cascade === undefined ? {} : { cascade: yield* cascade(request.cascade) }),
@@ -203,7 +218,6 @@ const run = Effect.fn("cli.thread.deletionPreview")(function* (flags: Flags) {
   yield* stdio.stdin.pipe(
     Stream.decodeText(),
     Stream.splitLines,
-    Stream.filter((line) => line.trim().length > 0),
     Stream.runForEach((line) =>
       answer(line).pipe(Effect.flatMap((reply) => Console.log(JSON.stringify(reply)))),
     ),
@@ -220,6 +234,7 @@ export const threadDeletionPreviewCommand = Command.make("deletion-preview", {
   Command.withDescription(
     "Answer from T3's own rules what a delete takes and what a purge does, read-only. One JSON request per stdin line, one JSON line back.",
   ),
+  Command.unlisted,
   Command.withHandler(({ baseDir, dbFile }) =>
     run({ baseDir: Option.getOrUndefined(baseDir), dbFile: Option.getOrUndefined(dbFile) }).pipe(
       Effect.tapError((error) =>

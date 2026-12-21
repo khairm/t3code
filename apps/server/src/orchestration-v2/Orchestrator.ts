@@ -2265,7 +2265,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
    */
   const { liveSideChatIds, liveDeletionCascadeIds } = makeDeletionCascade(
     projectionStore,
-    (threadId, cause) => new OrchestratorProjectionError({ threadId, cause }),
+    OrchestratorProjectionError,
   );
 
   const getProjectionWithPendingEvents =

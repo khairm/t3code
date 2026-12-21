@@ -25,7 +25,6 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import packageJson from "../../package.json" with { type: "json" };
@@ -47,7 +46,6 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
-import { PurgeableThreadsReceiver } from "../orchestration-v2/ThreadDeletionPreview.ts";
 
 const serverDir = NodePath.resolve(import.meta.dirname, "../..");
 const instanceId = TEST_PROVIDER_INSTANCE_ID;
@@ -141,7 +139,6 @@ it.live("answers what T3's own delete and purge then do, beside a live server", 
       const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       const sql = yield* SqlClient.SqlClient;
-      assert.isTrue(Option.isNone(yield* Effect.serviceOption(PurgeableThreadsReceiver)));
       const now = yield* DateTime.now;
       const id = (name: string) => ThreadId.make(`thread:preview:${name}`);
       const thread = (name: string, overrides: Partial<OrchestrationV2AppThread> = {}) =>
@@ -227,11 +224,15 @@ it.live("answers what T3's own delete and purge then do, beside a live server", 
       yield* sink.write({ events: [helper("helper", "parent"), helper("nested", "helper")] });
 
       const live = yield* spawnPreview(["--base-dir", home]);
-      const before = yield* live.ask({ cascade: [id("parent"), id("fork"), id("missing")] });
+      const proto = ThreadId.make("__proto__");
+      const before = yield* live.ask({
+        cascade: [id("parent"), id("fork"), id("missing"), proto],
+      });
       assert.equal(before.version, packageJson.version);
       assert.sameMembers(before.cascade[id("parent")], [id("side"), id("helper"), id("nested")]);
       assert.deepEqual(before.cascade[id("fork")], []);
       assert.isNull(before.cascade[id("missing")]);
+      assert.isTrue(Object.hasOwn(before.cascade, proto));
 
       yield* orchestrator.dispatch({
         type: "thread.delete",
@@ -326,7 +327,7 @@ it.live("answers what T3's own delete and purge then do, beside a live server", 
       });
 
       const asked = [...Object.values(threads).map((item) => item.id), openTaskChild.id];
-      const allAsked = [...deletedNow, ...asked, live2.id, id("missing")];
+      const allAsked = [...deletedNow, ...asked, live2.id, id("missing"), proto];
       const held = asked.filter((threadId) => threadId !== threads.plain.id);
       const first = yield* live.ask({ purge: allAsked, contentTables: true, purgeTiming: true });
       assert.deepEqual(first.contentTables, ProjectionMaintenance.DELETED_THREAD_CONTENT_TABLES);
@@ -340,7 +341,8 @@ it.live("answers what T3's own delete and purge then do, beside a live server", 
       assert.includeMembers(heldNow, held);
       assert.sameMembers([...pending, ...heldNow], [...deletedNow, ...asked]);
       assert.sameMembers(first.purge.pending, pending);
-      for (const threadId of [live2.id, id("missing")]) {
+      for (const threadId of [live2.id, id("missing"), proto]) {
+        assert.isTrue(Object.hasOwn(first.purge.asked, threadId));
         assert.isNull(first.purge.asked[threadId]);
       }
 
@@ -405,15 +407,32 @@ it.live(
         }),
         (db) => Effect.sync(() => db.close()),
       );
-      const malformed = yield* refused(["--base-dir", home], '{"cascade":[],"extra":1}\n');
-      assert.notEqual(malformed.code, 0);
-      assert.deepEqual(malformed.stdout, []);
+      for (const [args, input] of [
+        [["--base-dir", home], '{"cascade":[],"extra":1}\n'],
+        [["--base-dir", home], "\n"],
+        [["--base-dir", home, "--db-file", dbPath], undefined],
+      ] as const) {
+        const result = yield* refused(args, input);
+        assert.notEqual(result.code, 0);
+        assert.deepEqual(result.stdout, []);
+      }
+
+      // A running process checks the migration level in every request.
+      const live = yield* spawnPreview(["--base-dir", home]);
+      assert.isNull((yield* live.ask({ purgeTiming: true })).purgeTiming);
 
       const head = writer
         .prepare("SELECT name FROM effect_sql_migrations WHERE migration_id = ?")
         .get(BUILD_MIGRATION_HEAD)!.name as string;
+      const older = `DELETE FROM effect_sql_migrations WHERE migration_id = ${BUILD_MIGRATION_HEAD}`;
+      writer.exec(older);
+      const moved = yield* live.finish('{"contentTables":true}\n');
+      assert.notEqual(moved.code, 0);
+      assert.deepEqual(moved.stdout, []);
+      assert.include(moved.stderr, "migration");
+
       for (const change of [
-        `DELETE FROM effect_sql_migrations WHERE migration_id = ${BUILD_MIGRATION_HEAD}`,
+        older,
         `INSERT INTO effect_sql_migrations (migration_id, name) VALUES
         (${BUILD_MIGRATION_HEAD}, '${head}'), (${BUILD_MIGRATION_HEAD + 1}, 'Later')`,
       ]) {
@@ -426,6 +445,24 @@ it.live(
         assert.include(result.stderr, "migration");
         assert.deepEqual(listing(home), files);
         assert.deepEqual([hash(dbPath), hash(`${dbPath}-wal`)], [db, wal]);
+      }
+
+      // --db-file refuses a copy with a -wal, also through a link; --base-dir needs both files.
+      const links = yield* tempDir("t3-deletion-preview-link-");
+      const link = NodePath.join(links, "link.sqlite");
+      NodeFS.symlinkSync(dbPath, link);
+      const lone = dbPathOf(NodePath.join(links, "home"));
+      NodeFS.mkdirSync(NodePath.dirname(lone), { recursive: true });
+      NodeFS.writeFileSync(lone, "");
+      NodeFS.writeFileSync(`${lone}-wal`, "");
+      for (const [args, message] of [
+        [["--db-file", dbPath], "-wal"],
+        [["--db-file", link], "-wal"],
+        [["--base-dir", NodePath.join(links, "home")], "-shm is missing"],
+      ] as const) {
+        const result = yield* refused(args);
+        assert.notEqual(result.code, 0);
+        assert.include(result.stderr, message);
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
