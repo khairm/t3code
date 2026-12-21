@@ -7,3 +7,4 @@ fork:mcp-oauth-session-ttl apps/server/src/auth/McpOAuth.test.ts
 fork:mcp-oauth-session-ttl docs/user/outside-agents.md
 fork:mcp-machine-thread-list-unpaged apps/server/src/mcp/OrchestratorMcpService.ts
 fork:mcp-machine-thread-list-unpaged apps/server/src/mcp/OrchestratorMcpService.test.ts
+fork:mcp-machine-thread-list-unpaged docs/user/outside-agents.md

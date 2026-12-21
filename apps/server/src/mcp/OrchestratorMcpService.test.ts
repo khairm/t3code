@@ -4579,6 +4579,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
   const callerThreadId = ThreadId.make("thread:caller");
   const inChat: McpInvocationScope = {
     ...client,
+    client: undefined,
     thread: {
       threadId: callerThreadId,
       providerSessionId: "session:caller",
