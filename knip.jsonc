@@ -14,8 +14,6 @@
         ".github/scripts/thread-transfer-report.cjs",
         ".github/scripts/pr-limits.cjs",
         ".github/scripts/test-delta.cjs",
-        // fork:knip-script-entries: the fork deletes the workflows that ran these.
-        ".github/scripts/mirror-play-apk.cjs",
       ],
       "vite": { "entry": [".github/**/*.test.cjs"] },
       "vitest": { "entry": [".github/**/*.test.cjs"] },
@@ -49,9 +47,6 @@
         "prepare-server-compile-cache.cjs",
         "smoke-desktop-app.ts",
         "verify-windows-desktop-artifact.ts",
-        // fork:knip-script-entries: the fork deletes the workflows that ran these.
-        "resolve-nightly-release.ts",
-        "smoke-cli-archive.ts",
       ],
       "ignoreDependencies": ["esbuild"],
       // The `t3` npm package's files: copied into the package, never imported.
@@ -114,13 +109,7 @@
     "apps/web": {
       // Worktree setup (scripts/setup-worktree.ts) runs this directly, and evidence
       // fixtures run under node.
-      "entry": [
-        "src/epubPreviewMain.tsx!",
-        "scripts/warm-dep-cache.ts",
-        "test/fixtures/**/*.mjs",
-        // fork:knip-script-entries: the fork deletes the workflows that ran these.
-        "scripts/verify-built-boot.ts",
-      ],
+      "entry": ["src/epubPreviewMain.tsx!", "scripts/warm-dep-cache.ts", "test/fixtures/**/*.mjs"],
       // UI component modules are copied and adapted as cohesive sets. Keep their
       // named subcomponents even before they have callers; the file audit still
       // reports an entire component module when nothing imports it.
