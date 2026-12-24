@@ -235,6 +235,7 @@ import {
   type OlderSettledThreadsListing,
   type ActiveShellIndexEntry,
   type ActiveThreadListEntry,
+  type ActiveThreadListFilter,
   type OlderSettledThreadsQuery,
   type ShellSnapshotOptions,
 } from "./ProjectionStore.ts";
@@ -650,6 +651,7 @@ export interface OrchestratorV2Shape {
     projectId?: ProjectId,
     liveCandidatesOnly?: boolean,
     threadId?: ThreadId,
+    filter?: ActiveThreadListFilter,
   ) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, OrchestratorV2Error>;
   readonly listOlderSettledThreads: (
     query: OlderSettledThreadsQuery,
@@ -20510,9 +20512,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return projectionStore.listActiveShellIndex().pipe(Effect.mapError(shellProjectionError));
     }),
     listActiveThreads: Effect.fn("OrchestratorV2.listActiveThreads")(
-      function (projectId, liveCandidatesOnly, threadId) {
+      function (projectId, liveCandidatesOnly, threadId, filter) {
         return projectionStore
-          .listActiveThreads(projectId, liveCandidatesOnly, threadId)
+          .listActiveThreads(projectId, liveCandidatesOnly, threadId, filter)
           .pipe(Effect.mapError(shellProjectionError));
       },
     ),
