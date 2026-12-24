@@ -11,6 +11,7 @@ const refuse = (signal: string, title: string, message: string) => ({
   title,
   error: new Error(message),
   message,
+  class: "validation_error" as const,
 });
 
 export const isCodexThread = (

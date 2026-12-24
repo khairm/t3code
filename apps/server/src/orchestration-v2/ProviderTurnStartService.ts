@@ -1179,6 +1179,7 @@ export const layer: Layer.Layer<
           readonly error: Error;
           readonly message?: string;
           readonly code?: string;
+          readonly class?: "validation_error"; // fork:codex-allowed-models
         }) {
           yield* writeBeforeStart({
             run,
@@ -1196,7 +1197,7 @@ export const layer: Layer.Layer<
               failure: makeProviderFailure({
                 cause: failed.error,
                 message: failed.message ?? startFailureMessage(failed.error),
-                class: "provider_error",
+                class: failed.class ?? "provider_error",
                 code: failed.code,
               }),
             },
