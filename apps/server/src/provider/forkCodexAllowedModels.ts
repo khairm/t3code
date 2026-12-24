@@ -11,7 +11,6 @@ const refuse = (signal: string, title: string, message: string) => ({
   title,
   error: new Error(message),
   message,
-  class: "validation_error" as const,
 });
 
 export const isCodexThread = (
@@ -47,9 +46,13 @@ export const codexModelRefusal = (
     );
   }
   if (allowed.includes(model)) return undefined;
-  return refuse(
-    "codex-model-not-allowed",
-    "Model not allowed",
-    `${model} is not allowed. Pick another model. Allowed: ${allowed.join(", ") || "none"}.`,
-  );
+  return {
+    ...refuse(
+      "codex-model-not-allowed",
+      "Model not allowed",
+      `${model} is not allowed. Pick another model. Allowed: ${allowed.join(", ") || "none"}.`,
+    ),
+    // Queued messages go on; without a usable list every model is refused, so they are held.
+    class: "validation_error" as const,
+  };
 };

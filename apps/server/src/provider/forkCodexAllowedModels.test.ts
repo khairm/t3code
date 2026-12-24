@@ -44,6 +44,7 @@ it("allows a model on the locked instance's list", () => {
 it("refuses a model not on the locked instance's list", () => {
   const refusal = codexModelRefusal(allowList, lockedPolicy, pick("gpt-6.2-sol"));
   expect(refusal?.title).toBe("Model not allowed");
+  expect(refusal).toHaveProperty("class", "validation_error");
   expect(refusal?.message).toBe(
     "gpt-6.2-sol is not allowed. Pick another model. Allowed: gpt-6.3-astra.",
   );
@@ -52,12 +53,14 @@ it("refuses a model not on the locked instance's list", () => {
 it("refuses every model when the locked instance has no list", () => {
   const refusal = codexModelRefusal(settingsWith({}), lockedPolicy, pick("gpt-6.3-astra"));
   expect(refusal?.signal).toBe("codex-allowed-models-missing");
+  expect(refusal).not.toHaveProperty("class");
 });
 
 it("refuses an instance the policy does not lock, even with its own list", () => {
   const otherPolicy = { lockedSettings: ["providerInstances.other"] };
   const refusal = codexModelRefusal(allowList, otherPolicy, pick("gpt-6.3-astra"));
   expect(refusal?.signal).toBe("codex-allowed-models-unlocked");
+  expect(refusal).not.toHaveProperty("class");
 });
 
 it.live("a refused message does not hold back the allowed message queued behind it", () =>
