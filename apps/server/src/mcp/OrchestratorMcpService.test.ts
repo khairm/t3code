@@ -493,6 +493,20 @@ const layerOrchestratorMcp = (
   return layer;
 };
 
+// fork:codex-allowed-models The fork starts a Codex run only on a policy-locked instance that lists its model.
+const codexInstance = {
+  driver: ProviderDriverKind.make("codex"),
+  config: { allowedModels: ["gpt-5.4"] },
+};
+const codexPolicy = {
+  settings: { providerInstances: { [ProviderInstanceId.make("codex")]: codexInstance } },
+  managedPolicy: {
+    schemaVersion: 1,
+    organization: "Test",
+    settings: { "providerInstances.codex": { value: codexInstance, locked: true } },
+  },
+} as const;
+
 const layerIsolatedMcpEnvironment = (options: {
   readonly name: string;
   readonly runtimePolicyOverride?: { readonly cwd?: string };
@@ -526,6 +540,7 @@ const layerIsolatedMcpEnvironment = (options: {
     },
     layerAdapters,
     {
+      ...codexPolicy,
       databaseLayer: layerDatabase,
       runEffectWorker: false,
       continuationRequests: Layer.succeed(
@@ -5048,6 +5063,7 @@ describe("OrchestratorMcpService thread stop", () => {
             McpToolkitSupport.makeMcpTestBaseLayer({
               prefix: "t3-task-cancel-and-list-",
               name: "task-cancel-and-list",
+              ...codexPolicy,
               adapterRegistry: ProviderAdapterRegistry.layerSingle(adapter),
               environmentDescriptor: defaultEnvDescriptor,
             }),

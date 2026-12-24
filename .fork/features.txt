@@ -17,3 +17,4 @@ fork:thread-deletion-preview apps/server/src/cli/threadDeletionPreview.test.ts
 fork:codex-allowed-models apps/server/src/provider/forkCodexAllowedModels.ts
 fork:codex-allowed-models apps/server/src/provider/forkCodexAllowedModels.test.ts
 fork:codex-allowed-models apps/server/src/orchestration-v2/ProviderTurnStartService.ts
+fork:codex-allowed-models apps/server/src/mcp/OrchestratorMcpService.test.ts
