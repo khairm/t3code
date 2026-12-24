@@ -60,6 +60,8 @@ export const probeTimeout = (origin: string) =>
   isLocalLoopbackHost(new URL(origin).hostname) ? Duration.seconds(3) : Duration.seconds(10);
 /** How long a listing waits on a link's addresses; a real call still gives a waking peer `probeTimeout`. */
 const LIST_PROBE_TIMEOUT = Duration.seconds(3);
+/** How often a repeated outcome is written; a changed one is written at once. */
+const SAME_OUTCOME_INTERVAL_MS = 60_000;
 
 /** Node's TLS verification code in a failed request's cause chain, if any. */
 const certificateErrorCode = (error: unknown) => {
@@ -337,6 +339,12 @@ const make = Effect.gen(function* () {
   const readRows = sql<PeerLinkRow>`
     SELECT * FROM peer_environment_links ORDER BY label, environment_id
   `.pipe(NodeSqliteClient.readOnly, Effect.catch(failStorage));
+
+  // The outcome each link's row last got.
+  const recordedOutcomes = new Map<
+    EnvironmentId,
+    { readonly atMs: number; readonly error: string | null }
+  >();
 
   const readRow = (environmentId: EnvironmentId) =>
     sql<PeerLinkRow>`
@@ -619,6 +627,7 @@ const make = Effect.gen(function* () {
           last_reached_at = excluded.last_reached_at,
           last_error = NULL
       `.pipe(Effect.catch(failStorage));
+      recordedOutcomes.delete(peer.environmentId);
       return previous;
     }).pipe(Effect.onError(() => secrets.remove(secretName).pipe(Effect.ignore)));
     // Linking again replaces the old token. A racing link may leave its own
@@ -729,6 +738,7 @@ const make = Effect.gen(function* () {
         DELETE FROM peer_environment_links WHERE environment_id = ${environmentId}
         RETURNING secret_name, urls_json
       `.pipe(Effect.catch(failStorage));
+      recordedOutcomes.delete(environmentId);
       let endedThere = false;
       for (const row of deleted) {
         // Unreadable only skips the revocation; the secret is still removed below.
@@ -836,18 +846,38 @@ const make = Effect.gen(function* () {
 
   const recordOutcome: PeerLinks["Service"]["recordOutcome"] = (environmentId, outcome) =>
     DateTime.now.pipe(
-      Effect.flatMap((now) =>
-        outcome.error === null
-          ? sql`
-              UPDATE peer_environment_links
-              SET last_reached_at = ${DateTime.formatIso(now)}, last_error = NULL
-              WHERE environment_id = ${environmentId}
-            `
-          : sql`
-              UPDATE peer_environment_links SET last_error = ${outcome.error}
-              WHERE environment_id = ${environmentId}
-            `,
-      ),
+      Effect.flatMap((now) => {
+        const atMs = DateTime.toEpochMillis(now);
+        const last = recordedOutcomes.get(environmentId);
+        // A clock set back must not silence the writes until it catches up.
+        const sinceLastMs = last === undefined ? -1 : atMs - last.atMs;
+        if (
+          last?.error === outcome.error &&
+          sinceLastMs >= 0 &&
+          sinceLastMs < SAME_OUTCOME_INTERVAL_MS
+        ) {
+          return Effect.void;
+        }
+        // Set before the write, so a changed outcome is never skipped while one waits.
+        recordedOutcomes.set(environmentId, { atMs, error: outcome.error });
+        const forget = Effect.sync(() => recordedOutcomes.delete(environmentId));
+        return (
+          outcome.error === null
+            ? sql`
+                UPDATE peer_environment_links
+                SET last_reached_at = ${DateTime.formatIso(now)}, last_error = NULL
+                WHERE environment_id = ${environmentId} RETURNING environment_id
+              `
+            : sql`
+                UPDATE peer_environment_links SET last_error = ${outcome.error}
+                WHERE environment_id = ${environmentId} RETURNING environment_id
+              `
+        ).pipe(
+          Effect.onError(() => forget),
+          // An unlinked environment has no row.
+          Effect.tap((rows) => (rows.length === 0 ? forget : Effect.void)),
+        );
+      }),
       Effect.asVoid,
       Effect.ignoreCause({ log: true }),
     );

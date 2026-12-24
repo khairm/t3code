@@ -2,6 +2,7 @@ import { NodeHttpServer } from "@effect/platform-node";
 import { type ExecutionEnvironmentDescriptor, OrchestratorMcpFailure } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -275,6 +276,56 @@ it.effect("never sends a link's token to an address that stops answering as that
       expect(failed.message).toContain("Box did not answer");
       expect(yield* Ref.get(b.bearers)).toEqual([]);
       expect((yield* a.links.list).map((link) => link.status)).toEqual(["unreachable"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("writes a link's repeated outcome once a minute and a changed one at once", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const linkBox = b.auth
+        .issuePairingCredential()
+        .pipe(
+          Effect.flatMap((pairing) =>
+            a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" }),
+          ),
+        );
+      const stored = a.links.get(box.environmentId).pipe(
+        Effect.map(Option.getOrThrow),
+        Effect.map((link) => ({
+          reachedAtMs: link.lastReachedAt && DateTime.toEpochMillis(link.lastReachedAt),
+          error: link.lastError,
+        })),
+      );
+      const record = (error: string | null) => a.links.recordOutcome(box.environmentId, { error });
+      yield* linkBox;
+      yield* TestClock.adjust("10 seconds");
+      yield* record(null);
+      expect(yield* stored).toEqual({ reachedAtMs: 10_000, error: null });
+      yield* TestClock.adjust("59 seconds");
+      yield* record(null);
+      expect(yield* stored).toEqual({ reachedAtMs: 10_000, error: null });
+      yield* TestClock.adjust("1 second");
+      yield* record(null);
+      expect(yield* stored).toEqual({ reachedAtMs: 70_000, error: null });
+
+      yield* TestClock.adjust("1 second");
+      yield* record("refused");
+      expect(yield* stored).toEqual({ reachedAtMs: 70_000, error: "refused" });
+      yield* TestClock.adjust("1 second");
+      yield* record(null);
+      expect(yield* stored).toEqual({ reachedAtMs: 72_000, error: null });
+
+      yield* TestClock.setTime(30_000);
+      yield* record(null);
+      expect(yield* stored).toEqual({ reachedAtMs: 30_000, error: null });
+
+      yield* record("refused");
+      yield* linkBox;
+      yield* record("refused");
+      expect((yield* stored).error).toBe("refused");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
