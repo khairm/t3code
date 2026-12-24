@@ -69,6 +69,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { createAttachmentId } from "../attachmentStore.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
+import * as GitManager from "../git/GitManager.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -76,6 +77,12 @@ import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import * as PullRequestFilesViewed from "../persistence/PullRequestFilesViewed.ts";
+import * as PullRequestProviderRegistry from "../pullRequest/PullRequestProviderRegistry.ts";
+import * as PullRequestReadCache from "../pullRequest/PullRequestReadCache.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as ModelManifest from "../provider/ModelManifest.ts";
@@ -113,6 +120,8 @@ import * as TerminalManager from "../terminal/Manager.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import * as PendingSettleScripts from "./PendingSettleScripts.ts";
+import * as ThreadSettlementService from "./ThreadSettlementService.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
@@ -399,6 +408,7 @@ const layerTest = Layer.mergeAll(
   RuntimeLayer.layerEventSink,
   ProjectStore.layer,
   ProjectionStore.layer,
+  CommandReceiptStore.layer,
   EffectOutbox.layer,
   ThreadCommandExecutor.layer,
 ).pipe(
@@ -5166,6 +5176,47 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
   );
 });
 
+const layerSettlementSweepTest = GitManager.layer.pipe(
+  Layer.provideMerge(PullRequestService.layer),
+  Layer.provideMerge(
+    Layer.mergeAll(
+      PullRequestProviderRegistry.layer,
+      PullRequestFilesViewed.layer,
+      PullRequestReadCache.layer,
+      SourceControlRateLimit.layer,
+      RepositoryIdentityResolver.layer,
+      PendingSettleScripts.layer,
+      layerTerminalManagerTest,
+    ),
+  ),
+  Layer.provideMerge(layerProjectServiceTest),
+  Layer.provide(ProviderRegistry.layerEmpty),
+  Layer.provide(layerVcsProcess),
+  Layer.provideMerge(layerPlatformTest),
+  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provide(layerServerConfig),
+);
+
+/** One settlement sweep over the test's threads; returns the commands it dispatched. */
+const settlementSweep = Effect.gen(function* () {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const dispatched: Array<{ readonly commandId: CommandId; readonly threadId: ThreadId }> = [];
+  const service = yield* ThreadSettlementService.make.pipe(
+    Effect.provideService(Orchestrator.OrchestratorV2, {
+      ...orchestrator,
+      dispatch: (command) => {
+        if (command.type === "thread.auto-settle") dispatched.push(command);
+        return orchestrator.dispatch(command);
+      },
+    }),
+    Effect.provide(layerSettlementSweepTest),
+  );
+  yield* service.start();
+  yield* Effect.yieldNow;
+  yield* service.drain;
+  return dispatched;
+}).pipe(Effect.scoped);
+
 it.layer(layerTest)("usage-limit recovery", (it) => {
   it.effect.each([
     "resume",
@@ -5327,16 +5378,26 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       )!;
       if (delegated) {
         assert.equal(DateTime.toEpochMillis(armedShell.updatedAt), DateTime.toEpochMillis(now));
-        const error = yield* orchestrator
-          .dispatch({
-            type: "thread.auto-settle",
-            commandId: CommandId.make(`recovery:settle-after-arm:${scenario}`),
-            threadId,
-            snapshotAt: now,
-          })
-          .pipe(Effect.flip);
-        assert(error._tag === "OrchestratorDispatchError");
-        assert.equal(error.cause, "The delegated thread is waiting for usage-limit recovery.");
+        const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+        const refusedSettle = (commandId: CommandId) =>
+          Effect.gen(function* () {
+            const error = yield* orchestrator
+              .dispatch({ type: "thread.auto-settle", commandId, threadId, snapshotAt: now })
+              .pipe(Effect.flip);
+            assert(error._tag === "OrchestratorDispatchError");
+            assert.equal(error.cause, "The delegated thread is waiting for usage-limit recovery.");
+            return yield* receipts.getByCommandId(commandId);
+          });
+        const requested = CommandId.make(`recovery:settle-after-arm:${scenario}`);
+        assert.equal(Option.getOrThrow(yield* refusedSettle(requested)).status, "rejected");
+        const swept = CommandId.make(
+          `${Orchestrator.SWEEP_SETTLE_COMMAND_PREFIX}${threadId}:${scenario}`,
+        );
+        assert.isTrue(Option.isNone(yield* refusedSettle(swept)));
+        const sweptIds = settlementSweep.pipe(
+          Effect.map((commands) => commands.map((command) => command.threadId)),
+        );
+        assert.notInclude(yield* sweptIds, threadId);
         assert.isTrue(
           (yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery?.autoResume,
         );
@@ -5346,6 +5407,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           threadId,
           limitRecovery: null,
         });
+        assert.include(yield* sweptIds, threadId);
         yield* orchestrator.autoArmLimitRecovery(automaticArm);
         const restored = (yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery;
         assert.deepInclude(restored, { runId: run.id, autoResume: true });

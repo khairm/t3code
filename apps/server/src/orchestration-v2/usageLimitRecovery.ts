@@ -4,6 +4,17 @@ import type * as ProjectionStore from "./ProjectionStore.ts";
 
 export const MAX_OVERDUE_ARM_MS = 24 * 60 * 60 * 1000;
 
+/** A scheduled resume keeps a delegated thread open until it runs or is dropped. */
+export function isLimitResumeArmed(
+  recovery: ProjectionStore.ProjectionLimitRecoveryCandidate | undefined,
+): boolean {
+  return (
+    recovery?.limitRecovery?.autoResume === true &&
+    recovery.limitRecovery.runId === recovery.latestRunId &&
+    recovery.limitRecovery.resetAt === recovery.usageLimitResetAt
+  );
+}
+
 export function limitRecoveryCommand(
   thread: ProjectionStore.ProjectionLimitRecoveryCandidate,
   autoResume: boolean,

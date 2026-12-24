@@ -54,6 +54,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { QUIET_AFTER_MS, QUIET_SYNC_INTERVAL_MS } from "./PullRequestSyncReactor.ts";
+import { isLimitResumeArmed } from "./usageLimitRecovery.ts";
 
 type SettlementPullRequest = Pick<ThreadPullRequestSnapshot, "state" | "closedAt" | "mergedAt">;
 
@@ -422,13 +423,26 @@ export const make = Effect.gen(function* () {
         if (settlesWithoutTimer(thread)) {
           if (isSnoozed(thread, nowMs)) return null;
           if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+          // The orchestrator refuses these on every sweep while the resume is scheduled.
+          if (thread.status === "failed" && isDelegatedAppThread(thread)) {
+            const [recovery] = yield* projections.getLimitRecoveryCandidates({
+              threadId: thread.id,
+              now: yield* DateTime.now,
+              autoResume: false,
+              snooze: false,
+              includePendingResumes: true,
+            });
+            if (isLimitResumeArmed(recovery)) return null;
+          }
           // The store returns a subagent once its parent is done, or once its own run ended and
           // the parent holds its result. A task delegated from a linked environment has no parent
           // here, so it settles once its own work is done. Neither runs its own lookup.
           const uuid = yield* random.uuidV4();
           yield* orchestrator.dispatch({
             type: "thread.auto-settle",
-            commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
+            commandId: CommandId.make(
+              `${Orchestrator.SWEEP_SETTLE_COMMAND_PREFIX}${thread.id}:${uuid}`,
+            ),
             threadId: thread.id,
             snapshotAt: thread.updatedAt,
           });
@@ -454,7 +468,9 @@ export const make = Effect.gen(function* () {
         const uuid = yield* random.uuidV4();
         yield* orchestrator.dispatch({
           type: "thread.auto-settle",
-          commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
+          commandId: CommandId.make(
+            `${Orchestrator.SWEEP_SETTLE_COMMAND_PREFIX}${thread.id}:${uuid}`,
+          ),
           threadId: thread.id,
           snapshotAt: thread.updatedAt,
           settledAt,
