@@ -2209,6 +2209,37 @@ describe("environment query lifecycle", () => {
     }),
   );
 
+  // An archive page read in portions misses a thread archived meanwhile; its removal event arrives
+  // on the trigger before the answer does.
+  it.effect("reads again when its trigger fires while an answer is still loading", () =>
+    Effect.gen(function* () {
+      let executions = 0;
+      const outcomes: Array<string> = [];
+      const answers = [Latch.makeUnsafe(), Latch.makeUnsafe()];
+      const trigger = Atom.make(0).pipe(Atom.keepAlive);
+      const harness = yield* makeEnvironmentQueryHarness(
+        Effect.suspend(() => {
+          const run = (executions += 1);
+          return answers[run - 1]!.await.pipe(
+            Effect.as(run),
+            Effect.onExit((exit) => Effect.sync(() => outcomes.push(`${run} ${exit._tag}`))),
+          );
+        }),
+        { refreshTrigger: trigger },
+      );
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      registry.mount(harness.atom);
+      yield* Effect.yieldNow;
+      expect(executions).toBe(1);
+
+      registry.set(trigger, 1);
+      for (const answer of answers) answer.openUnsafe();
+      expect(yield* readEnvironmentQuery(registry, harness.atom)).toBe(2);
+      expect(outcomes).toEqual(["1 Failure", "2 Success"]);
+    }),
+  );
+
   it.effect("stops interval polling and reconnect refetches while unmounted", () =>
     Effect.gen(function* () {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

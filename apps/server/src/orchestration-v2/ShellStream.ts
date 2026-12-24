@@ -29,8 +29,10 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import type * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
@@ -523,6 +525,98 @@ export const loadShellSnapshotParts = Effect.fn("ShellStream.loadShellSnapshotPa
     threads: yield* read.decodeThreads,
     snapshotSequence: read.snapshotSequence,
   };
+});
+
+/** Archived threads per read. One read of every archived thread takes a minute on a large database. */
+export const ARCHIVED_SHELL_READ_SIZE = 200;
+
+/**
+ * Every archived thread, in portions that each hold a short transaction of their own and are
+ * decoded after it. The ids are listed first, so no thread is read twice, and one unarchived or
+ * deleted before its portion is left out. One archived after the listing is missing, as it was
+ * from a single read that had begun: the shell reports it as a removal, and clients load again.
+ */
+export const loadArchivedShellSnapshotParts = Effect.fn(
+  "ShellStream.loadArchivedShellSnapshotParts",
+)(function* <E1, E2, E3, E4>(input: {
+  readonly sql: SqlClient.SqlClient;
+  readonly readThreads: (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<Effect.Effect<OrchestrationV2ThreadShellSnapshot, E2>, E1>;
+  readonly listProjects: Effect.Effect<ReadonlyArray<OrchestrationProjectShell>, E3>;
+  readonly latestSequence: Effect.Effect<number, E4>;
+}) {
+  const { sql } = input;
+  const listed = yield* sql
+    .withTransaction(
+      Effect.all({
+        rows: sql<{ readonly thread_id: ThreadId }>`
+          SELECT thread_id FROM orchestration_v2_projection_threads
+          WHERE deleted_at IS NULL AND archived_at IS NOT NULL
+          ORDER BY updated_at ASC, thread_id ASC
+        `,
+        projects: input.listProjects,
+        snapshotSequence: input.latestSequence,
+      }),
+    )
+    .pipe(NodeSqliteClient.readOnly);
+  const threadIds = listed.rows.map((row) => row.thread_id);
+  const threads: Array<OrchestrationV2ThreadShell> = [];
+  for (let start = 0; start < threadIds.length; start += ARCHIVED_SHELL_READ_SIZE) {
+    const decodeThreads = yield* sql
+      .withTransaction(input.readThreads(threadIds.slice(start, start + ARCHIVED_SHELL_READ_SIZE)))
+      .pipe(NodeSqliteClient.readOnly);
+    threads.push(...(yield* decodeThreads).archivedThreads);
+  }
+  return { projects: listed.projects, threads, snapshotSequence: listed.snapshotSequence };
+});
+
+/**
+ * Runs `load` once at a time. Requests that arrive during a run share the next one, never the
+ * running one: it may have read before the change they ask about. A run nobody waits for stops.
+ */
+export const makeSharedLoad = Effect.fnUntraced(function* <A, E>(load: Effect.Effect<A, E>) {
+  const scope = yield* Effect.scope;
+  const turn = yield* Semaphore.make(1);
+  // Others can join a run before its fiber exists, so they wait for the result instead.
+  type Run = {
+    waiting: number;
+    readonly result: Deferred.Deferred<A, E>;
+    fiber?: Fiber.Fiber<A, E>;
+  };
+  let next: Run | undefined;
+  const join = Effect.suspend(() => {
+    if (next !== undefined) {
+      next.waiting += 1;
+      return Effect.succeed(next);
+    }
+    const run: Run = { waiting: 1, result: Deferred.makeUnsafe<A, E>() };
+    next = run;
+    return turn
+      .withPermit(
+        Effect.suspend(() => {
+          if (next === run) next = undefined;
+          return load;
+        }),
+      )
+      .pipe(
+        Effect.interruptible,
+        Effect.forkIn(scope),
+        Effect.map((fiber) => {
+          run.fiber = fiber;
+          fiber.addObserver((exit) => Deferred.doneUnsafe(run.result, exit));
+          return run;
+        }),
+      );
+  });
+  const leave = (run: Run) =>
+    Effect.suspend(() => {
+      run.waiting -= 1;
+      if (run.waiting > 0 || run.fiber === undefined) return Effect.void;
+      if (next === run) next = undefined;
+      return Fiber.interrupt(run.fiber);
+    });
+  return Effect.acquireUseRelease(join, (run) => Deferred.await(run.result), leave);
 });
 
 /** A page of older settled threads, read and decoded like `loadShellSnapshotParts`. */

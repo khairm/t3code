@@ -46,6 +46,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 import * as Statement from "effect/sql/Statement";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
@@ -66,6 +67,7 @@ import {
   THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
   THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
 } from "./threadHistoryPaging.ts";
+import { ARCHIVED_SHELL_READ_SIZE, loadArchivedShellSnapshotParts } from "./ShellStream.ts";
 import { buildBoundedThreadStreamSnapshot } from "./ThreadStream.ts";
 
 import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
@@ -8362,6 +8364,90 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           Effect.ensuring(Effect.orDie(setPayload(stored!.payload_json))),
         );
       assert.strictEqual(failure._tag, "ProjectionStoreReadError");
+    }),
+  );
+
+  it.effect("loads archived threads in portions, each once and as it is by then", () =>
+    Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const { activeThreadId } = yield* assertProjectScopedShells("sql-archived-portions");
+      const threadId = (index: number) =>
+        ThreadId.make(`thread:archived-portion:${String(index).padStart(4, "0")}`);
+      const count = ARCHIVED_SHELL_READ_SIZE * 2 + 1;
+      const columns = (yield* sql<{ readonly name: string }>`
+        SELECT name FROM pragma_table_info('orchestration_v2_projection_threads')
+      `).map(({ name }) => name);
+      const at = "2026-11-03T00:00:00.000Z";
+      // Updated in reverse id order, so the portions follow the update time.
+      const insert = (index: number, archived: boolean) => {
+        const id = threadId(index);
+        const updatedAt = DateTime.formatIso(DateTime.makeUnsafe(Date.UTC(2026, 9, 1) - index));
+        const values: Record<string, Statement.Fragment> = {
+          thread_id: sql`${id}`,
+          updated_at: sql`${updatedAt}`,
+          archived_at: archived ? sql`${at}` : sql`NULL`,
+          payload_json: sql`json_set(payload_json, '$.id', ${id}, '$.lineage.rootThreadId', ${id},
+            '$.updatedAt', ${updatedAt}, '$.archivedAt', ${archived ? at : null})`,
+        };
+        return sql`INSERT INTO orchestration_v2_projection_threads (${sql.literal(columns.join(", "))})
+          SELECT ${sql.join(", ", false)(columns.map((name) => values[name] ?? sql.literal(name)))}
+          FROM orchestration_v2_projection_threads WHERE thread_id = ${activeThreadId}`;
+      };
+      const archive = (index: number, archivedAt: string | null) =>
+        sql`UPDATE orchestration_v2_projection_threads SET archived_at = ${archivedAt},
+          payload_json = json_set(payload_json, '$.archivedAt', ${archivedAt})
+          WHERE thread_id = ${threadId(index)}`;
+      for (let index = 0; index < count; index += 1) yield* insert(index, true);
+      yield* insert(count, false);
+
+      const portions: Array<number> = [];
+      const load = (afterFirstPortion: Effect.Effect<unknown, SqlError.SqlError>) =>
+        loadArchivedShellSnapshotParts({
+          sql,
+          readThreads: (threadIds) =>
+            Effect.gen(function* () {
+              if (portions.length === 1) yield* afterFirstPortion;
+              portions.push(threadIds.length);
+              return yield* projectionStore.readShellSnapshot({ location: "archive", threadIds });
+            }),
+          listProjects: Effect.succeed([]),
+          latestSequence: Effect.succeed(7),
+        }).pipe(
+          Effect.map(({ threads }) =>
+            threads.map(({ id }) => id).filter((id) => id.startsWith("thread:archived-portion:")),
+          ),
+        );
+      const ids = (...without: ReadonlyArray<number>) =>
+        Array.from({ length: count }, (_, index) => count - 1 - index)
+          .filter((index) => !without.includes(index))
+          .map(threadId);
+
+      // Thread 0 and 1 are in the last portions; the extra one is archived after the listing.
+      const during = yield* load(
+        Effect.all([
+          archive(0, null),
+          sql`UPDATE orchestration_v2_projection_threads SET deleted_at = ${at}
+            WHERE thread_id = ${threadId(1)}`,
+          archive(count, at),
+        ]),
+      );
+      assert.isAtLeast(portions.length, 3);
+      assert.isAtMost(Math.max(...portions), ARCHIVED_SHELL_READ_SIZE);
+      assert.deepEqual(during, ids(0, 1));
+
+      // The next load, which the archive's removal event asks for, has the new one too.
+      const after = yield* load(Effect.void);
+      assert.deepEqual(after, [threadId(count), ...ids(0, 1)]);
+      const { archivedThreads } = yield* projectionStore.getShellSnapshot({ location: "archive" });
+      assert.deepEqual(
+        archivedThreads
+          .map(({ id }) => id)
+          .filter((id) => id.startsWith("thread:archived-portion:")),
+        after,
+      );
+      yield* sql`DELETE FROM orchestration_v2_projection_threads
+        WHERE thread_id LIKE 'thread:archived-portion:%'`;
     }),
   );
 

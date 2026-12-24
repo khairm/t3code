@@ -16,7 +16,10 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
+import * as Scheduler from "effect/Scheduler";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -33,6 +36,7 @@ import {
   diffThreadShell,
   guardShellChains,
   loadSubscriberShellSnapshot,
+  makeSharedLoad,
   omitIdleSubagentShells,
   omitOlderSettledShells,
   shellStreamItemFromEnrichmentRefresh,
@@ -585,6 +589,78 @@ describe("shellStreamItemsFromInitialSnapshot", () => {
     expect(resumed).toHaveLength(1);
     expect(resumed[0]?.resolvedRepositoryIdentityRoots).toEqual(["/workspace/a"]);
   });
+});
+
+describe("makeSharedLoad", () => {
+  const harness = Effect.gen(function* () {
+    const events: Array<string> = [];
+    const gates = [yield* Deferred.make<void>(), yield* Deferred.make<void>()];
+    let runs = 0;
+    const load = yield* makeSharedLoad(
+      Effect.suspend(() => {
+        const run = (runs += 1);
+        events.push(`start ${run}`);
+        return Deferred.await(gates[run - 1]!).pipe(
+          Effect.as(run),
+          Effect.onExit((exit) =>
+            Effect.sync(() => events.push(`${exit._tag === "Success" ? "end" : "stop"} ${run}`)),
+          ),
+        );
+      }),
+    );
+    const request = load.pipe(Effect.forkChild({ startImmediately: true }));
+    return { events, gates, request };
+  });
+
+  it.effect("gives requests during a run one later run, not the running one", () =>
+    Effect.gen(function* () {
+      const { events, gates, request } = yield* harness;
+      const first = yield* request;
+      yield* Effect.yieldNow;
+      const second = yield* request;
+      const third = yield* request;
+      yield* Effect.yieldNow;
+      expect(events).toEqual(["start 1"]);
+      yield* Deferred.succeed(gates[0]!, undefined);
+      yield* Deferred.succeed(gates[1]!, undefined);
+      expect(yield* Effect.forEach([first, second, third], (fiber) => Fiber.join(fiber))).toEqual([
+        1, 2, 2,
+      ]);
+      expect(events).toEqual(["start 1", "end 1", "start 2", "end 2"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("serves a request that arrives wherever the first one gives way", () =>
+    Effect.gen(function* () {
+      for (let maxOps = 1; maxOps <= 40; maxOps += 1) {
+        const load = yield* makeSharedLoad(Effect.succeed("loaded"));
+        const first = load.pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, maxOps));
+        const answers = yield* Effect.all([first, load], { concurrency: "unbounded" }).pipe(
+          Effect.exit,
+        );
+        expect({ maxOps, answers }).toEqual({
+          maxOps,
+          answers: Exit.succeed(["loaded", "loaded"]),
+        });
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("stops a run once nobody waits for it, and keeps one another request waits for", () =>
+    Effect.gen(function* () {
+      const { events, gates, request } = yield* harness;
+      const first = yield* request;
+      yield* Effect.yieldNow;
+      const second = yield* request;
+      const third = yield* request;
+      // An app that asks again drops its earlier request.
+      yield* Fiber.interrupt(first);
+      yield* Fiber.interrupt(second);
+      yield* Deferred.succeed(gates[1]!, undefined);
+      expect(yield* Fiber.join(third)).toBe(2);
+      expect(events).toEqual(["start 1", "stop 1", "start 2", "end 2"]);
+    }).pipe(Effect.scoped),
+  );
 });
 
 describe("composeShellStreamWithEnrichment", () => {

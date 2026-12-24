@@ -180,8 +180,10 @@ import {
   coalesceShellApplicationEvents,
   composeShellStreamWithEnrichment,
   dedupeShellEnrichment,
+  loadArchivedShellSnapshotParts,
   loadOlderSettledThreadsPage,
   loadShellSnapshotParts,
+  makeSharedLoad,
   guardShellChains,
   shellStreamItemFromEnrichmentRefresh,
   shellStreamItemFromThreadShell,
@@ -226,6 +228,7 @@ import {
   threadStreamEventItem,
 } from "./orchestration-v2/WireProjection.ts";
 import { dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
+import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
@@ -3303,12 +3306,30 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
   }),
 );
 
+/** One for every connection: each app asks for all archived threads again whenever one is archived. */
+const makeArchivedShellLoad = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+  const projectStore = yield* ProjectStore.ProjectStoreV2;
+  const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
+  return yield* makeSharedLoad(
+    loadArchivedShellSnapshotParts({
+      sql,
+      readThreads: (threadIds) =>
+        threadManagement.readShellSnapshot({ location: "archive", threadIds }),
+      listProjects: projectStore.listShells(),
+      latestSequence: applicationEvents.latestApplicationSequence,
+    }),
+  );
+});
+
 const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
   serverBrowser: ServerBrowser.ServerBrowser["Service"],
   reportProfiles: ServerBrowser.ProfileReporter,
   settingsClient: ServerSettings.SettingsClient,
+  loadArchivedShells: Effect.Success<typeof makeArchivedShellLoad>,
   /** Set for a socket from this machine or over Tailscale: its uploads may pass the usual cap. */
   directFileAttachments?: ExecutionEnvironmentCapabilities["fileAttachments"],
 ) =>
@@ -3568,18 +3589,13 @@ const layerWsRpc = (
           "ws.orchestrationV2.getArchivedShellSnapshot",
         )(
           function* (input: OrchestrationV2GetArchivedShellSnapshotInput) {
-            const { threads, projects, snapshotSequence } = yield* loadShellSnapshotParts({
-              sql,
-              readThreads: threadManagement.readShellSnapshot({ location: "archive" }),
-              listProjects: projectStore.listShells(),
-              latestSequence: applicationEvents.latestApplicationSequence,
-            });
+            const { threads, projects, snapshotSequence } = yield* loadArchivedShells;
             const enriched = yield* enrichProjectShells(projects);
             return {
-              schemaVersion: threads.schemaVersion,
+              schemaVersion: ProjectionStore.ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
               snapshotSequence,
               projects: enriched.projects,
-              threads: threads.archivedThreads,
+              threads,
               ...(input.compactShell === true ? { compactShell: true as const } : {}),
               ...(input.compactIds === true ? { idTable: true as const } : {}),
             } as const;
@@ -5135,6 +5151,7 @@ export const layer = Layer.unwrap(
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const sql = yield* SqlClient.SqlClient;
+    const loadArchivedShells = yield* makeArchivedShellLoad;
     return makeWsRoute((connection) =>
       RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
         Effect.provide(
@@ -5148,6 +5165,7 @@ export const layer = Layer.unwrap(
                   serverBrowser,
                   reportProfiles,
                   connection.settingsClient,
+                  loadArchivedShells,
                   connection.directFileAttachments,
                 ),
               ),
