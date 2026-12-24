@@ -266,6 +266,7 @@ import {
 } from "./ThreadForkService.ts";
 import { canShareGroup, newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
+import { makeDeletionCascade } from "./ThreadDeletionPreview.ts"; // fork:thread-deletion-preview
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
@@ -2256,52 +2257,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
 
   /** Side chats live inside their parent, so deleting or archiving the parent takes them too. */
-  const liveSideChatIds = Effect.fn("Orchestrator.liveSideChatIds")(
-    function* (threadId: ThreadId) {
-      const { contextTransfers } = yield* projectionStore
-        .getThreadRecords(threadId, ["contextTransfers"])
-        .pipe(
-          Effect.catchTags({
-            ProjectionStoreThreadNotFoundError: () => Effect.succeed({ contextTransfers: [] }),
-          }),
-        );
-      const sideChatIds: Array<ThreadId> = [];
-      for (const transfer of contextTransfers) {
-        if (transfer.type !== "fork" || transfer.sourceThreadId !== threadId) continue;
-        const child = yield* projectionStore.findThread(transfer.targetThreadId);
-        if (child?.lineage.sideChat === true && child.deletedAt === null) {
-          sideChatIds.push(child.id);
-        }
-      }
-      return sideChatIds;
-    },
-    (effect, threadId) =>
-      effect.pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
-  );
 
   /**
    * Deleting a thread also takes its side chats and the subagents working for it, nested ones too.
    * Found by lineage, not the parent's subagent records, which a provider can report after the
    * child. Parents come before their children.
    */
-  const liveDeletionCascadeIds = Effect.fn("Orchestrator.liveDeletionCascadeIds")(function* (
-    threadId: ThreadId,
-  ) {
-    const sideChatIds = yield* liveSideChatIds(threadId);
-    const nested = yield* projectionStore
-      .listLiveNestedThreads(threadId)
-      .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
-    const visited = new Set([threadId, ...sideChatIds]);
-    const queue = [threadId, ...sideChatIds];
-    for (let index = 0; index < queue.length; index += 1) {
-      for (const child of nested) {
-        if (child.parentThreadId !== queue[index] || visited.has(child.threadId)) continue;
-        visited.add(child.threadId);
-        queue.push(child.threadId);
-      }
-    }
-    return queue.slice(1);
-  });
+  const { liveSideChatIds, liveDeletionCascadeIds } = makeDeletionCascade(
+    projectionStore,
+    OrchestratorProjectionError,
+  );
 
   const getProjectionWithPendingEvents =
     /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
