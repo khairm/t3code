@@ -1110,6 +1110,10 @@ const LIVE_LISTED_THREAD_STATUSES: ReadonlySet<OrchestratorMcpThreadListItem["st
   "waiting",
 ]);
 
+/** A thread shows these only from a stored run. `failed` also stands for unknown statuses. */
+const isStoppedRunStatus = (status: OrchestratorMcpThreadListItem["status"]) =>
+  status === "interrupted" || status === "cancelled" || status === "rolled_back";
+
 function listItemFromShell(
   scope: McpInvocationScope,
   shell: OrchestrationV2ThreadShell,
@@ -3937,6 +3941,7 @@ const make = Effect.gen(function* () {
         input.statuses === undefined || input.statuses.length === 0
           ? null
           : new Set(input.statuses);
+      const stoppedStatuses = statuses === null ? [] : [...statuses].filter(isStoppedRunStatus);
       const projectThreads = yield* threadManagement
         .listProjectThreads({
           projectId: projectId ?? undefined,
@@ -3949,6 +3954,8 @@ const make = Effect.gen(function* () {
             excludeSubagents: input.includeSubagents === false,
             settled: input.settled,
             hasSnooze: input.snoozed,
+            // Without this, a rare status builds the shell of every active thread for each page.
+            runStatuses: stoppedStatuses.length === statuses?.size ? stoppedStatuses : undefined,
           },
         })
         .pipe(Effect.mapError(listFailure));

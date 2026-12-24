@@ -705,6 +705,8 @@ export interface ActiveThreadListFilter {
   readonly settled?: boolean | undefined;
   /** Only threads with a stored snooze, ended or not. */
   readonly hasSnooze?: boolean | undefined;
+  /** Only threads where some run, latest or not, has one of these stored statuses. */
+  readonly runStatuses?: ReadonlyArray<OrchestrationV2Run["status"]> | undefined;
 }
 
 export interface OlderSettledThreadsQuery {
@@ -12897,7 +12899,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const listActiveThreads = Effect.fn("ProjectionStore.listActiveThreads")(function* (
       projectId?: ProjectId,
       liveCandidatesOnly?: boolean,
-      { excludeSubagents, settled, hasSnooze }: ActiveThreadListFilter = {},
+      { excludeSubagents, settled, hasSnooze, runStatuses }: ActiveThreadListFilter = {},
     ) {
       // The active shell index holds every filter and column below except title and workflowStep,
       // so a skipped thread costs no row read and no payload parse. SQLite would not pick it.
@@ -12952,6 +12954,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 : sql`AND ${indexedField("$.settledOverride")} IS NOT 'settled'`
           }
           ${hasSnooze ? sql`AND ${indexedField("$.snoozedUntil")} IS NOT NULL` : sql``}
+          ${
+            runStatuses === undefined
+              ? sql``
+              : sql`AND EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_runs r
+                  WHERE r.thread_id = t.thread_id AND r.status IN ${sql.in(runStatuses)}
+                )`
+          }
           ${liveCandidatesOnly ? sql`AND (${mayBeLiveSql})` : sql``}
       `;
       return rows.map((row): ActiveThreadListEntry => ({

@@ -8387,6 +8387,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.deepEqual(yield* listed({ settled: false }), [activeThreadId]);
       assert.deepEqual(yield* listed({ hasSnooze: true }), [forkThreadId]);
       assert.deepEqual(yield* listed({ excludeSubagents: true }), [forkThreadId]);
+
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+        VALUES ('list-cancelled', ${forkThreadId}, 1, ${driver}, ${providerInstanceId}, 'cancelled', ${now}, '{}')`;
+      assert.deepEqual(yield* listed({ runStatuses: ["interrupted", "cancelled"] }), [
+        forkThreadId,
+      ]);
+      assert.deepEqual(yield* listed({ runStatuses: ["interrupted"] }), []);
     }),
   );
 

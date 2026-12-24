@@ -4491,18 +4491,21 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
     },
   ];
   const shellRequests: Array<ReadonlyArray<ThreadId>> = [];
+  const listFilters: Array<unknown> = [];
   const service = layerOrchestratorMcp({
     wrapThreads: (real) =>
       ThreadManagementService.ThreadManagementService.of({
         ...real,
-        listProjectThreads: (input) =>
-          Effect.succeed(
+        listProjectThreads: (input) => {
+          listFilters.push(input.filter);
+          return Effect.succeed(
             shells.filter(
               (thread) =>
                 (input.projectId === undefined || thread.projectId === input.projectId) &&
                 (!input.liveCandidatesOnly || isLiveSubagentShell(thread)),
             ),
-          ),
+          );
+        },
         getShellSnapshot: (options) => {
           const threadIds = options?.threadIds ?? shells.map((thread) => thread.id);
           shellRequests.push(threadIds);
@@ -4573,6 +4576,27 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
         listed.threads.map((thread) => thread.threadId),
         ["thread:a-awaiting-command"],
       );
+    }).pipe(Effect.provide(service)),
+  );
+
+  it.effect("hands the store the filters that let it skip threads", () =>
+    Effect.gen(function* () {
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+      listFilters.length = 0;
+      yield* mcp.listThreads(client, {
+        allProjects: true,
+        settled: false,
+        includeSubagents: false,
+      });
+      yield* mcp.listThreads(client, { allProjects: true, statuses: ["interrupted", "cancelled"] });
+      // A thread can show "failed" for a stored status this build does not know.
+      yield* mcp.listThreads(client, { allProjects: true, statuses: ["interrupted", "failed"] });
+      const none = { settled: undefined, hasSnooze: undefined, runStatuses: undefined };
+      assert.deepStrictEqual(listFilters, [
+        { ...none, excludeSubagents: true, settled: false },
+        { ...none, excludeSubagents: false, runStatuses: ["interrupted", "cancelled"] },
+        { ...none, excludeSubagents: false },
+      ]);
     }).pipe(Effect.provide(service)),
   );
 
