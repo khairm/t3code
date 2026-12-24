@@ -4,6 +4,7 @@ import type {
 } from "@t3tools/contracts";
 import type {
   ActiveThreadListEntry,
+  ActiveThreadListFilter,
   ProjectionRecordField,
   ProjectionRecordFilter,
   ProjectionRecords,
@@ -526,6 +527,7 @@ export interface ThreadManagementServiceShape {
     readonly projectId?: ProjectId | undefined;
     readonly includeSubagents: boolean;
     readonly liveCandidatesOnly?: boolean;
+    readonly filter?: ActiveThreadListFilter;
   }) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, ThreadManagementError>;
   readonly sendToThread: (
     input: ThreadManagementSendInput,
@@ -944,7 +946,7 @@ const make = Effect.gen(function* () {
     );
 
   const listProjectThreads: ThreadManagementServiceShape["listProjectThreads"] = (input) =>
-    orchestrator.listActiveThreads(input.projectId, input.liveCandidatesOnly).pipe(
+    orchestrator.listActiveThreads(input.projectId, input.liveCandidatesOnly, input.filter).pipe(
       Effect.mapError(
         (cause) =>
           new ThreadManagementProjectThreadsListError({

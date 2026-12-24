@@ -699,6 +699,14 @@ export type ActiveThreadListEntry = Pick<
   | "updatedAt"
 >;
 
+/** Reads fewer rows; callers still apply their own exact rules to what comes back. */
+export interface ActiveThreadListFilter {
+  readonly excludeSubagents?: boolean | undefined;
+  readonly settled?: boolean | undefined;
+  /** Only threads with a stored snooze, ended or not. */
+  readonly hasSnooze?: boolean | undefined;
+}
+
 export interface OlderSettledThreadsQuery {
   readonly before: OrchestrationV2OlderSettledCursor;
   readonly projectIds?: ReadonlyArray<ProjectId> | undefined;
@@ -844,6 +852,7 @@ export interface ProjectionStoreV2Shape {
   readonly listActiveThreads: (
     projectId?: ProjectId,
     liveCandidatesOnly?: boolean,
+    filter?: ActiveThreadListFilter,
   ) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, ProjectionStoreV2Error>;
   /** Older settled thread ids below a cursor, newest settle first, and per-project counts. */
   readonly listOlderSettledThreads: (
@@ -12888,12 +12897,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const listActiveThreads = Effect.fn("ProjectionStore.listActiveThreads")(function* (
       projectId?: ProjectId,
       liveCandidatesOnly?: boolean,
+      { excludeSubagents, settled, hasSnooze }: ActiveThreadListFilter = {},
     ) {
-      // After ANALYZE SQLite can scan the table and parse every payload for PR links.
-      // The active shell index stores whether a thread has links.
-      const index = liveCandidatesOnly
-        ? sql`INDEXED BY orchestration_v2_projection_threads_active_shell_idx`
-        : sql``;
+      // The active shell index holds every filter and column below except title and workflowStep,
+      // so a skipped thread costs no row read and no payload parse. SQLite would not pick it.
       const rows = yield* sql<{
         readonly thread_id: string;
         readonly project_id: string;
@@ -12916,21 +12923,35 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           t.project_id,
           t.title,
           t.updated_at,
-          json_extract(t.payload_json, '$.lineage.relationshipToParent') AS relationship_to_parent,
-          json_extract(t.payload_json, '$.lineage.parentThreadId') AS parent_thread_id,
-          json_extract(t.payload_json, '$.lineage.rootThreadId') AS root_thread_id,
-          json_extract(t.payload_json, '$.lineage.sideChat') AS side_chat,
+          ${indexedField("$.lineage.relationshipToParent")} AS relationship_to_parent,
+          ${indexedField("$.lineage.parentThreadId")} AS parent_thread_id,
+          ${indexedField("$.lineage.rootThreadId")} AS root_thread_id,
+          ${indexedField("$.lineage.sideChat")} AS side_chat,
           json_extract(t.payload_json, '$.lineage.workflowStep') AS workflow_step,
-          json_extract(t.payload_json, '$.delegatedFrom.environmentId') AS delegated_from_environment_id,
-          json_extract(t.payload_json, '$.delegatedFrom.threadId') AS delegated_from_thread_id,
-          json_extract(t.payload_json, '$.delegatedFrom.title') AS delegated_from_title,
-          json_extract(t.payload_json, '$.settledOverride') AS settled_override,
-          json_extract(t.payload_json, '$.settledAt') AS settled_at,
-          json_extract(t.payload_json, '$.snoozedUntil') AS snoozed_until
-        FROM orchestration_v2_projection_threads t ${index}
+          ${indexedField("$.delegatedFrom.environmentId")} AS delegated_from_environment_id,
+          ${indexedField("$.delegatedFrom.threadId")} AS delegated_from_thread_id,
+          ${indexedField("$.delegatedFrom.title")} AS delegated_from_title,
+          ${indexedField("$.settledOverride")} AS settled_override,
+          ${indexedField("$.settledAt")} AS settled_at,
+          ${indexedField("$.snoozedUntil")} AS snoozed_until
+        FROM orchestration_v2_projection_threads t
+          INDEXED BY orchestration_v2_projection_threads_active_shell_idx
         WHERE t.deleted_at IS NULL
           AND t.archived_at IS NULL
           ${projectId === undefined ? sql`` : sql`AND t.project_id = ${projectId}`}
+          ${
+            excludeSubagents
+              ? sql`AND ${indexedField("$.lineage.relationshipToParent")} IS NOT 'subagent'`
+              : sql``
+          }
+          ${
+            settled === undefined
+              ? sql``
+              : settled
+                ? sql`AND ${indexedField("$.settledOverride")} IS 'settled'`
+                : sql`AND ${indexedField("$.settledOverride")} IS NOT 'settled'`
+          }
+          ${hasSnooze ? sql`AND ${indexedField("$.snoozedUntil")} IS NOT NULL` : sql``}
           ${liveCandidatesOnly ? sql`AND (${mayBeLiveSql})` : sql``}
       `;
       return rows.map((row): ActiveThreadListEntry => ({

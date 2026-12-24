@@ -8372,6 +8372,21 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.isFalse(projectCandidates.some((thread) => thread.id === forkThreadId));
       const ordinary = yield* projectionStore.listActiveThreads(projectId);
       assert.isTrue(ordinary.some((thread) => thread.id === forkThreadId));
+
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.settledOverride', 'settled', '$.snoozedUntil', ${now})
+        WHERE thread_id = ${forkThreadId}`;
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.lineage.relationshipToParent', 'subagent')
+        WHERE thread_id = ${activeThreadId}`;
+      const listed = (filter: ProjectionStore.ActiveThreadListFilter) =>
+        projectionStore
+          .listActiveThreads(projectId, false, filter)
+          .pipe(Effect.map((threads) => threads.map((thread) => thread.id)));
+      assert.deepEqual(yield* listed({ settled: true }), [forkThreadId]);
+      assert.deepEqual(yield* listed({ settled: false }), [activeThreadId]);
+      assert.deepEqual(yield* listed({ hasSnooze: true }), [forkThreadId]);
+      assert.deepEqual(yield* listed({ excludeSubagents: true }), [forkThreadId]);
     }),
   );
 

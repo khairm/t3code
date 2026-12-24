@@ -3945,6 +3945,11 @@ const make = Effect.gen(function* () {
           liveCandidatesOnly:
             statuses !== null &&
             [...statuses].every((status) => LIVE_LISTED_THREAD_STATUSES.has(status)),
+          filter: {
+            excludeSubagents: input.includeSubagents === false,
+            settled: input.settled,
+            hasSnooze: input.snoozed,
+          },
         })
         .pipe(Effect.mapError(listFailure));
       const nowMs = yield* Clock.currentTimeMillis;
