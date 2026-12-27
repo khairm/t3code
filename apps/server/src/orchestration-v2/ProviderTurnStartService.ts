@@ -57,6 +57,7 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { codexModelRefusal, isCodexThread } from "../provider/forkCodexAllowedModels.ts";
 import {
   makeFindRemovedWorktree,
   makeRestoreMissingWorktree,
@@ -1178,6 +1179,7 @@ export const layer: Layer.Layer<
           readonly error: Error;
           readonly message?: string;
           readonly code?: string;
+          readonly class?: "validation_error"; // fork:codex-allowed-models
         }) {
           yield* writeBeforeStart({
             run,
@@ -1195,7 +1197,7 @@ export const layer: Layer.Layer<
               failure: makeProviderFailure({
                 cause: failed.error,
                 message: failed.message ?? startFailureMessage(failed.error),
-                class: "provider_error",
+                class: failed.class ?? "provider_error",
                 code: failed.code,
               }),
             },
@@ -1369,6 +1371,14 @@ export const layer: Layer.Layer<
           },
         });
         return;
+      }
+      if (isCodexThread(providerThread)) {
+        const refusal = codexModelRefusal(
+          yield* serverSettings.getSettings,
+          serverSettings.managedPolicy,
+          run.modelSelection,
+        );
+        if (refusal) return yield* settleStartFailure(refusal); // fork:codex-allowed-models
       }
       const recreateResult = yield* Effect.result(restoreMissingWorktree(projection.thread));
       if (recreateResult._tag === "Failure") {
