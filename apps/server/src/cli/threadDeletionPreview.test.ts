@@ -309,16 +309,21 @@ it.live("answers what T3's own delete and purge then do, beside a live server", 
             relationshipToParent: "subagent",
           },
         });
-      yield* sink.write({ events: [helper("helper", "parent"), helper("nested", "helper")] });
+      yield* sink.write({ events: [helper("helper", "parent")] });
 
       const live = yield* spawnPreview(["--base-dir", home]);
+      assert.deepEqual((yield* live.ask({ cascade: [id("helper")] })).cascade, {
+        [id("helper")]: [],
+      });
+      yield* sink.write({ events: [helper("nested", "helper")] });
       const proto = ThreadId.make("__proto__");
       const before = yield* live.ask({
-        cascade: [id("parent"), id("fork"), id("missing"), proto],
+        cascade: [...["parent", "side", "helper", "nested", "fork", "missing"].map(id), proto],
       });
       assert.equal(before.version, packageJson.version);
       assert.sameMembers(before.cascade[id("parent")], [id("side"), id("helper"), id("nested")]);
-      assert.deepEqual(before.cascade[id("fork")], []);
+      assert.deepEqual(before.cascade[id("helper")], [id("nested")]);
+      for (const name of ["side", "nested", "fork"]) assert.deepEqual(before.cascade[id(name)], []);
       for (const threadId of [id("missing"), proto]) assert.isNull(before.cascade[threadId]);
 
       yield* orchestrator.dispatch({

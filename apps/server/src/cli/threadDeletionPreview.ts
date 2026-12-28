@@ -144,11 +144,28 @@ const run = Effect.fn("cli.thread.deletionPreview")(function* (flags: Flags) {
     return yield* Effect.die("ProjectionMaintenance did not hand over its purge check.");
   }
   const projectionStore = Context.get(services, ProjectionStore.ProjectionStoreV2);
-  const { liveDeletionCascadeIds } = makeDeletionCascade(projectionStore, ThreadReadError);
   const deletedAt = (threadId: ThreadId) =>
     projectionStore.findThread(threadId).pipe(Effect.map((thread) => thread?.deletedAt));
 
   const cascade = Effect.fnUntraced(function* (threadIds: ReadonlyArray<ThreadId>) {
+    // A family's rows depend only on its root, so one request reads each family once, not once per chat.
+    const families = new Map<
+      ThreadId,
+      Effect.Success<ReturnType<typeof projectionStore.listLiveNestedThreads>>
+    >();
+    const { liveDeletionCascadeIds } = makeDeletionCascade(
+      {
+        ...projectionStore,
+        listLiveNestedThreads: Effect.fnUntraced(function* (threadId) {
+          const root = (yield* projectionStore.getThread(threadId)).lineage.rootThreadId;
+          const rows =
+            families.get(root) ?? (yield* projectionStore.listLiveNestedThreads(threadId));
+          families.set(root, rows);
+          return rows;
+        }),
+      },
+      ThreadReadError,
+    );
     const answers: Record<string, ReadonlyArray<ThreadId> | null> = Object.create(null);
     for (const threadId of threadIds) {
       answers[threadId] =
