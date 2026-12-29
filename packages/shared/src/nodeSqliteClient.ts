@@ -994,87 +994,32 @@ const makeReader = Effect.fnUntraced(function* (
 const CHECKPOINT_FRAMES = 4_000;
 // Under synchronous=NORMAL, app crashes lose nothing (WAL stays in the OS page cache), while
 // power loss or a kernel panic can roll back commits since the last completed checkpoint without
-// corruption. Those commits are safe once the WAL is synced, which WAL_SYNC_MS bounds.
+// corruption. This targets a 30 s sync attempt; a pinned reader can delay sync indefinitely.
 const CHECKPOINT_MAX_AGE_MS = 30_000;
 const CHECKPOINT_NOTIFY_MS = 50;
-// A checkpoint syncs the WAL only if it can copy frames, and may be 30 s away or blocked by a long
-// read. Until then the worker syncs the WAL by itself, but rarely, because a sync can hold up writes.
-const WAL_SYNC_MS = 15_000;
-// How long closing waits for the last sync. On a hanging disk this frees the server's cleanup, but
-// Node still waits for the blocked sync before the process ends.
-const WAL_LAST_SYNC_LIMIT_MS = 3_000;
 // If checkpoints fall behind constant writes, the writer checkpoints itself, delaying writes only.
 // Sized well above CHECKPOINT_FRAMES because PASSIVE runs during active writes leave a tail that
 // grows the WAL across passes until a quiet gap lets it reset.
 const WRITER_BACKSTOP_FRAMES = 20_000;
 
 const checkpointWorkerSource = `
-const fs = require("node:fs");
 const { parentPort, workerData } = require("node:worker_threads");
 const { DatabaseSync } = require("node:sqlite");
 let db;
-let file;
-let opened;
 let frames;
 let passive;
 let deadline;
 let lastAttempt = 0;
-let walSync;
-let syncedWal;
-let walSyncFailed = false;
-const report = (type, error) => {
-  parentPort.postMessage({ type, message: String(error && error.message ? error.message : error) });
-};
-const syncWal = () => {
-  const { busy, log, checkpointed } = frames.get();
-  if (!busy && log <= checkpointed) return;
-  const database = fs.statSync(file, { bigint: true });
-  if (database.dev !== opened.dev || database.ino !== opened.ino) {
-    throw new Error("the database file was replaced");
-  }
-  // A new handle each time follows a replaced WAL. SQLite locks the -shm and never the -wal, so closing it is safe.
-  const wal = fs.openSync(file + "-wal", "r+");
-  try {
-    const { ino, mtimeNs } = fs.fstatSync(wal, { bigint: true });
-    // The header holds the checkpoint number and the salts, which change when the WAL restarts.
-    const header = Buffer.alloc(32);
-    fs.readSync(wal, header, 0, header.length, 0);
-    const current = [ino, mtimeNs, log, header.toString("hex")].join();
-    if (current !== syncedWal) {
-      fs.fdatasyncSync(wal);
-      syncedWal = current;
-    }
-  } finally {
-    fs.closeSync(wal);
-  }
-};
-const syncWalOnTimer = () => {
-  walSync = undefined;
-  try {
-    // Linux reports a failed write only once, so a clean retry proves nothing. Only a checkpoint clears the failure.
-    syncWal();
-  } catch (error) {
-    if (!walSyncFailed) report("walSyncFailed", error);
-    walSyncFailed = true;
-    walSync = setTimeout(syncWalOnTimer, workerData.walSyncMs);
-  }
-};
-const open = () => {
-  if (db !== undefined) return;
-  db = new DatabaseSync(workerData.filename);
-  file = fs.realpathSync(workerData.filename);
-  opened = fs.statSync(file, { bigint: true });
-  db.exec("PRAGMA busy_timeout = 5000;");
-  // macOS requires F_FULLFSYNC to flush the drive cache.
-  db.exec("PRAGMA checkpoint_fullfsync = ON;");
-  frames = db.prepare("PRAGMA wal_checkpoint(NOOP)");
-  passive = db.prepare("PRAGMA wal_checkpoint(PASSIVE)");
-};
 const check = (force) => {
-  const startedAt = performance.now();
-  open();
+  if (db === undefined) {
+    db = new DatabaseSync(workerData.filename);
+    db.exec("PRAGMA busy_timeout = 5000;");
+    // macOS requires F_FULLFSYNC to flush the drive cache.
+    db.exec("PRAGMA checkpoint_fullfsync = ON;");
+    frames = db.prepare("PRAGMA wal_checkpoint(NOOP)");
+    passive = db.prepare("PRAGMA wal_checkpoint(PASSIVE)");
+  }
   let state = frames.get();
-  const { checkpointed } = state;
   // While a reader pins the WAL, count new frames instead of retrying on every writer reply.
   if (state.log >= 0 && state.log < lastAttempt) lastAttempt = 0;
   const added = state.log - Math.max(state.checkpointed, lastAttempt);
@@ -1093,37 +1038,16 @@ const check = (force) => {
   // Retry even if a reader pinned frame zero and writes have stopped.
   if (pending) deadline ??= setTimeout(() => run(true), workerData.maxAgeMs);
   else lastAttempt = 0;
-  // Copied frames mean the checkpoint synced the WAL when it started.
-  if (state.checkpointed > checkpointed) {
-    clearTimeout(walSync);
-    walSync = undefined;
-    walSyncFailed = false;
-  }
-  if (pending) {
-    const elapsed = performance.now() - startedAt;
-    walSync ??= setTimeout(syncWalOnTimer, Math.max(0, workerData.walSyncMs - elapsed));
-  }
   parentPort.postMessage({ type: "checked", log: state.log, checkpointed: state.checkpointed });
 };
 const run = (force) => {
   try {
     check(force);
   } catch (error) {
-    report("failed", error);
+    parentPort.postMessage({ type: "failed", message: String(error && error.message ? error.message : error) });
   }
 };
-parentPort.on("message", (message) => {
-  if (message !== "close") return run(false);
-  // While another process has the database open, closing the writer makes no checkpoint and so no sync.
-  try {
-    open();
-    syncWal();
-    if (walSyncFailed) throw new Error("an earlier WAL sync failed");
-  } catch (error) {
-    report("lastWalSyncFailed", error);
-  }
-  process.exit();
-});
+parentPort.on("message", () => run(false));
 `;
 
 const sqliteVersion = () => {
@@ -1138,10 +1062,9 @@ const sqliteVersion = () => {
 // Returns the writer's per-statement notification, or undefined when the writer checkpoints alone.
 const startCheckpointWorker = Effect.fnUntraced(function* (filename: string) {
   const warn = (reason: string) =>
-    Effect.logWarning(
-      "SQLite checkpoint worker unavailable; the writer checkpoints its own WAL, and a power loss can lose recent writes until restart",
-      { reason },
-    );
+    Effect.logWarning("SQLite checkpoint worker unavailable; the writer checkpoints its own WAL", {
+      reason,
+    });
   const version = sqliteVersion();
   const [major = 0, minor = 0] = version.split(".").map(Number);
   // Older SQLite treats NOOP as PASSIVE, so counting frames would checkpoint on every write.
@@ -1157,7 +1080,6 @@ const startCheckpointWorker = Effect.fnUntraced(function* (filename: string) {
           filename,
           frames: CHECKPOINT_FRAMES,
           maxAgeMs: CHECKPOINT_MAX_AGE_MS,
-          walSyncMs: WAL_SYNC_MS,
         },
       }),
   );
@@ -1168,7 +1090,6 @@ const startCheckpointWorker = Effect.fnUntraced(function* (filename: string) {
   const worker = started.success;
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   let stopped = false;
-  let lastSyncProblem: string | undefined;
   const stop = (reason: string) => {
     if (stopped) return;
     stopped = true;
@@ -1177,51 +1098,15 @@ const startCheckpointWorker = Effect.fnUntraced(function* (filename: string) {
   };
   worker.on("message", (message: { readonly type?: unknown; readonly message?: unknown }) => {
     if (message?.type === "failed") stop(String(message.message));
-    if (message?.type === "lastWalSyncFailed") lastSyncProblem = String(message.message);
-    if (message?.type === "walSyncFailed") {
-      runFork(
-        Effect.logWarning(
-          "SQLite WAL sync failed; recent saves may not be on disk until the next checkpoint",
-          { reason: String(message.message) },
-        ),
-      );
-    }
   });
   worker.on("error", (cause) => stop(cause.message));
   worker.on("exit", (code) => stop(`exited with code ${code}`));
   // Attaching the "message" listener starts and re-refs the worker port, so unref after listeners are registered.
   worker.unref();
   yield* Effect.addFinalizer(() =>
-    Effect.gen(function* () {
-      if (stopped) return;
+    Effect.promise(() => {
       stopped = true;
-      yield* Effect.promise(
-        () =>
-          new Promise<void>((resolve) => {
-            // oxlint-disable-next-line effecttsgo/global-timers -- A real limit even under a test clock.
-            const limit = setTimeout(() => {
-              lastSyncProblem = `not finished within ${WAL_LAST_SYNC_LIMIT_MS} ms`;
-              resolve();
-            }, WAL_LAST_SYNC_LIMIT_MS);
-            worker.once("exit", (code) => {
-              clearTimeout(limit);
-              if (code !== 0) lastSyncProblem ??= `exited with code ${code}`;
-              resolve();
-            });
-            worker.ref();
-            // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node workers do not accept a target origin.
-            worker.postMessage("close");
-          }),
-      );
-      // Terminating waits for a running sync, so do not wait for it.
-      worker.unref();
-      void worker.terminate();
-      if (lastSyncProblem !== undefined) {
-        yield* Effect.logWarning(
-          "SQLite WAL sync at shutdown failed; the last saves may not be on disk",
-          { reason: lastSyncProblem },
-        );
-      }
+      return worker.terminate();
     }),
   );
   let scheduled = false;

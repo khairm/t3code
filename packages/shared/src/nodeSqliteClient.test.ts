@@ -28,23 +28,6 @@ const checkpointWorkerOverrides = vi.hoisted(() => ({
   frames: undefined as number | undefined,
   maxAgeMs: undefined as number | undefined,
 }));
-const walSyncs = vi.hoisted(() => ({
-  everyMs: undefined as number | undefined,
-  // Runs inside the checkpoint worker: reports each real sync of the -wal. Equal file times, as on
-  // a coarse clock, leave only the header to tell two WALs apart.
-  report: `{
-    const fs = require("node:fs");
-    const { parentPort, workerData } = require("node:worker_threads");
-    const sync = fs.fdatasyncSync;
-    const stat = fs.fstatSync;
-    fs.fstatSync = (...args) => Object.assign(stat(...args), { mtimeNs: 1n });
-    fs.fdatasyncSync = (file) => {
-      sync(file);
-      const wal = fs.statSync(fs.realpathSync(workerData.filename) + "-wal").ino;
-      if (fs.fstatSync(file).ino === wal) parentPort.postMessage({ type: "test-synced" });
-    };
-  }`,
-}));
 
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeWorkerThreads>();
@@ -55,10 +38,6 @@ vi.mock("node:worker_threads", async (importOriginal) => {
       if (data?.frames !== undefined) {
         data.frames = checkpointWorkerOverrides.frames ?? data.frames;
         data.maxAgeMs = checkpointWorkerOverrides.maxAgeMs ?? 25;
-        if (walSyncs.everyMs !== undefined) {
-          args[0] = walSyncs.report + String(args[0]);
-          data.walSyncMs = walSyncs.everyMs;
-        }
       }
       super(
         ...((silentWorkers.on
@@ -955,57 +934,6 @@ it.effect("checkpoints at the frame threshold without spinning after a pinned at
           checkpointWorkerOverrides.maxAgeMs = undefined;
         }),
     );
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-it.effect("syncs the WAL during a long read, after a WAL reset and at shutdown", () =>
-  Effect.gen(function* () {
-    const { filename, other } = yield* makeTempDatabase;
-    // Empties the WAL, then holds a read open that stops every checkpoint.
-    const resetWal = Effect.gen(function* () {
-      if (other.isTransaction) other.exec("COMMIT");
-      const truncate = other.prepare("PRAGMA wal_checkpoint(TRUNCATE)");
-      // Busy while the worker checkpoints.
-      while (truncate.get()?.busy !== 0) yield* eventLoopTurn;
-      other.exec("BEGIN; SELECT * FROM counters");
-    });
-    yield* resetWal;
-    let syncs = 0;
-    yield* Effect.acquireUseRelease(
-      Effect.sync(() => {
-        walSyncs.everyMs = 25;
-      }),
-      () =>
-        Effect.gen(function* () {
-          const sql = yield* SqlClient.SqlClient;
-          // T3's setting: with FULL the writer would sync every commit itself.
-          yield* sql`PRAGMA synchronous = NORMAL`;
-          const worker = checkpointWorkers.at(-1)!;
-          const synced = yield* Queue.unbounded<number>();
-          worker.on("message", (message: { type: string }) => {
-            if (message.type === "test-synced") Queue.offerUnsafe(synced, ++syncs);
-          });
-          yield* sql`UPDATE counters SET value = 1`;
-          assert.equal(yield* Queue.take(synced), 1);
-          yield* resetWal;
-          yield* sql`UPDATE counters SET value = 2`;
-          assert.equal(yield* Queue.take(synced), 2);
-          // A read on the writer wakes the worker as a write does.
-          const checked = Effect.promise(
-            () => new Promise<void>((resolve) => worker.once("message", () => resolve())),
-          );
-          for (let read = 0; read < 3; read++) {
-            yield* Effect.all([checked, sql`SELECT * FROM counters`], { concurrency: 2 });
-          }
-          assert.equal(syncs, 2);
-          yield* sql`UPDATE counters SET value = 3`;
-        }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true }))),
-      () =>
-        Effect.sync(() => {
-          walSyncs.everyMs = undefined;
-        }),
-    );
-    assert.equal(syncs, 3);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

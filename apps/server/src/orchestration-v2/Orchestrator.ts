@@ -317,7 +317,7 @@ import { planThreadDeletion } from "./ThreadDeletion.ts";
 import { makeDeletionCascade } from "./ThreadDeletionPreview.ts"; // fork:thread-deletion-preview
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
-import { isLimitResumeArmed, limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -1063,9 +1063,6 @@ function delegatedTasksStopEffect(command: {
     },
   };
 }
-
-/** Command ids of the settlement sweep, each used once. */
-export const SWEEP_SETTLE_COMMAND_PREFIX = "server:auto-settle:";
 
 const WORKSPACE_PREPARATION_INPUT = "Preparing workspace";
 /** How long automatic settlement waits for a queued turn to start. */
@@ -19981,8 +19978,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 DateTime.toEpochMillis(now),
                 settings.snoozeLimitedThreads,
               );
+            const armed =
+              recovery?.limitRecovery?.autoResume &&
+              recovery.limitRecovery.runId === recovery.latestRunId &&
+              recovery.limitRecovery.resetAt === recovery.usageLimitResetAt;
             if (
-              isLimitResumeArmed(recovery) ||
+              armed ||
               (arm?.type === "thread.metadata.update" &&
                 arm.limitRecovery?.autoResume &&
                 !(yield* stopReachedRun(command, thread.id, arm.limitRecovery.runId)))
@@ -20725,13 +20726,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             command.type === "message.dispatch" &&
             (command.steerFollowUpOfRunId !== undefined ||
               (isLaunchCompletion(command) && isPlanningReadFailure(cause)))
-          ) {
-            return yield* cause;
-          }
-          // Each sweep asks under a new command id, so nothing ever reads this receipt.
-          if (
-            command.type === "thread.auto-settle" &&
-            command.commandId.startsWith(SWEEP_SETTLE_COMMAND_PREFIX)
           ) {
             return yield* cause;
           }
