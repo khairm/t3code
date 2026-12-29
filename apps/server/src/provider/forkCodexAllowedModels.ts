@@ -1,10 +1,8 @@
 // fork:codex-allowed-models Codex chat runs may only use models on their policy-locked instance's allowedModels list.
-import type {
-  ManagedPolicySummary,
-  ModelSelection,
-  OrchestrationV2ProviderThread,
-  ServerSettings,
-} from "@t3tools/contracts";
+import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 
 const refuse = (signal: string, title: string, message: string) => ({
   signal,

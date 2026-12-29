@@ -1,7 +1,7 @@
 // fork:thread-deletion-preview: T3's delete cascade, moved word for word out of Orchestrator.ts so
 // `t3 thread deletion-preview` can run it without building the orchestrator, and the hook that hands
 // that command ProjectionMaintenance's own purge check. Never import Orchestrator.ts here.
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

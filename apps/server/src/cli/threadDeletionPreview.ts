@@ -1,6 +1,6 @@
 // fork:thread-deletion-preview: answers what T3's own delete and purge rules decide, read-only, so
 // a clean-up job never keeps its own copy of them. The database modules load only when it runs.
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Console from "effect/Console";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
