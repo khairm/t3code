@@ -16,7 +16,8 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
-import { Command, Flag } from "effect/cli";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 
 import packageJson from "../../package.json" with { type: "json" };
 import { deriveServerPaths } from "../config.ts";
