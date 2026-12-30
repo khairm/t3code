@@ -259,7 +259,14 @@ const makeParent = Effect.gen(function* () {
     turns,
     orchestrator,
     eventSink,
-    capabilities: service.capabilities(scopeOf(threadId)).pipe(Effect.provide(usage.layer)),
+    /** The account as the parent's list shows it, or as an outside client's does. */
+    listed: (client?: McpInvocationScope["client"]) => {
+      const scope = scopeOf(threadId);
+      return service.capabilities(client ? { ...scope, thread: undefined, client } : scope).pipe(
+        Effect.map(({ providers }) => providers[0]!),
+        Effect.provide(usage.layer),
+      );
+    },
     cancel: (taskId: NodeId) =>
       service.cancelTask(scopeOf(threadId), { taskId, clientRequestId: "cancel" }),
     work,
@@ -275,13 +282,18 @@ const makeParent = Effect.gen(function* () {
 
 it.effect("a full account is listed and refused, while a replay still returns its task", () =>
   Effect.gen(function* () {
-    const { usage, orchestrator, capabilities, delegate, untilRunning } = yield* makeParent;
+    const { usage, orchestrator, listed, delegate, untilRunning } = yield* makeParent;
     const accepted = yield* untilRunning(delegate("accepted"));
     usage.write(full);
-    const [listed] = (yield* capabilities).providers;
-    assert.isFalse(listed!.canRunChildTask);
-    assert.isFalse(listed!.canRunCrossProviderChildTask);
-    assert.deepEqual(listed!.constraints, [`Usage limit reached; resets at ${RESET}.`]);
+    const client = { sessionId: "client", label: "client", access: "full-access" } as const;
+    for (const caller of [undefined, { ...client, linked: true }]) {
+      const marked = yield* listed(caller);
+      assert.isFalse(marked.canRunChildTask);
+      assert.isFalse(marked.canRunCrossProviderChildTask);
+      assert.deepEqual(marked.constraints, [`Usage limit reached; resets at ${RESET}.`]);
+    }
+    const tool = yield* listed({ ...client, linked: false });
+    assert.deepEqual([tool.canRunChildTask, tool.constraints], [true, []]);
     const refusal = yield* Effect.flip(delegate("refused"));
     assert.deepEqual([refusal.code, refusal.message], ["provider_unavailable", STOPPED]);
     assert.equal((yield* delegate("accepted")).taskId, accepted.taskId);
@@ -485,7 +497,12 @@ it.effect(
       }, Effect.provide(usage.layer));
       usage.write(
         account(),
-        account({ slug: "five-hour", five_pct: 100, five_resets_at: RESET }),
+        account({
+          slug: "five-hour",
+          last_success: "1970-01-01T00:00:00.668938+00:00",
+          five_pct: 100,
+          five_resets_at: "1970-01-01T00:20:00+00:00",
+        }),
         account({ slug: "resets-soon", seven_pct: 100, seven_resets_at: "1970-01-01T00:05:00Z" }),
         account({ slug: "fable-only", fable_pct: 100, fable_resets_at: RESET }),
         account({ slug: "codex", type: "codex", seven_pct: 96 }),

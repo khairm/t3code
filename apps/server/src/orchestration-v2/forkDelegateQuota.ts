@@ -12,6 +12,7 @@ import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Struct from "effect/Struct";
+import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import type { OrchestratorMcpService } from "../mcp/OrchestratorMcpService.ts";
 import type { DelegateLaunches } from "./DelegateLaunches.ts";
 import { LONG_LIMIT_MS, readAccountLimits } from "./forkAccountUsage.ts";
@@ -47,33 +48,36 @@ export const refuse = Effect.fn("forkDelegateQuota.refuse")(function* (selection
     });
 });
 
-export const markFull = <E, R>(make: Effect.Effect<McpService, E, R>) =>
-  Effect.map(make, (service): McpService => ({
-    ...service,
-    capabilities: Effect.fn("forkDelegateQuota.capabilities")(function* (
-      ...args: Parameters<McpService["capabilities"]>
-    ) {
-      const result = yield* service.capabilities(...args);
-      const limitOf = yield* readAccountLimits;
-      if (!limitOf) return result;
-      const providers = result.providers.map((provider) => {
-        const { driverKind, canRunChildTask, constraints } = provider;
-        if (!canRunChildTask || !["claudeAgent", "codex"].includes(driverKind)) return provider;
-        const { until, unknown } = limitOf(provider.providerInstanceId);
-        if (until !== undefined)
-          return {
-            ...provider,
-            canRunChildTask: false,
-            canRunCrossProviderChildTask: false,
-            constraints: [...constraints, `Usage limit reached; resets at ${iso(until)}.`],
-          };
-        return unknown === undefined
-          ? provider
-          : { ...provider, constraints: [...constraints, `Usage unknown: ${unknown}.`] };
-      });
-      return { ...result, providers };
-    }),
-  }));
+/** Only agents pick an account from this list; our own tools read any constraint as a broken one. */
+export const markFull =
+  (isAgentCaller: (scope: McpInvocationScope) => boolean) =>
+  <E, R>(make: Effect.Effect<McpService, E, R>) =>
+    Effect.map(make, (service): McpService => ({
+      ...service,
+      capabilities: Effect.fn("forkDelegateQuota.capabilities")(function* (
+        ...args: Parameters<McpService["capabilities"]>
+      ) {
+        const result = yield* service.capabilities(...args);
+        const limitOf = isAgentCaller(args[0]) ? yield* readAccountLimits : undefined;
+        if (!limitOf) return result;
+        const providers = result.providers.map((provider) => {
+          const { driverKind, canRunChildTask, constraints } = provider;
+          if (!canRunChildTask || !["claudeAgent", "codex"].includes(driverKind)) return provider;
+          const { until, unknown } = limitOf(provider.providerInstanceId);
+          if (until !== undefined)
+            return {
+              ...provider,
+              canRunChildTask: false,
+              canRunCrossProviderChildTask: false,
+              constraints: [...constraints, `Usage limit reached; resets at ${iso(until)}.`],
+            };
+          return unknown === undefined
+            ? provider
+            : { ...provider, constraints: [...constraints, `Usage unknown: ${unknown}.`] };
+        });
+        return { ...result, providers };
+      }),
+    }));
 
 export const guard = (launches: Launches): Launches => ({
   ...launches,

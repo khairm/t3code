@@ -5123,7 +5123,7 @@ const make = Effect.gen(function* () {
         );
     }),
   });
-}).pipe(forkDelegateQuota.markFull);
+}).pipe(forkDelegateQuota.markFull(isAgentCaller));
 
 export const layer: Layer.Layer<
   OrchestratorMcpService,
