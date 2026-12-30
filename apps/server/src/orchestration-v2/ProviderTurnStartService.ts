@@ -74,6 +74,7 @@ import {
 } from "../workspace/restoreMissingWorktree.ts";
 import type * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
+import * as forkDelegateQuota from "./forkDelegateQuota.ts";
 import * as EventSink from "./EventSink.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import {
@@ -552,7 +553,8 @@ export const layer: Layer.Layer<
 > = Layer.effect(
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
-    const launches = yield* DelegateLaunches.DelegateLaunches;
+    // fork:delegate-quota-refusal
+    const launches = forkDelegateQuota.guard(yield* DelegateLaunches.DelegateLaunches);
     const eventSink = yield* EventSink.EventSinkV2;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
@@ -4374,7 +4376,12 @@ export const layer: Layer.Layer<
         ),
     );
     return ProviderTurnStartServiceV2.of({
-      start: startWithWorkspaceLease,
+      start: forkDelegateQuota.stopFull(
+        projectionStore,
+        idAllocator,
+        writeBeforeStart,
+        startWithWorkspaceLease,
+      ),
       failStartingRun: Effect.fn("ProviderTurnStartService.failStartingRun")(
         function* ({ threadId, runId, attemptId, rootNodeId, message, unreleasedProviderThread }) {
           const projection = yield* projectionStore.getTurnStartContext(threadId, runId);

@@ -163,6 +163,7 @@ import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTit
 import { firstLineTitle } from "./firstLineTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as forkDelegateQuota from "../orchestration-v2/forkDelegateQuota.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -3774,6 +3775,8 @@ const make = Effect.gen(function* () {
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
         skipAdvertisedModelCheck: isRetryOfAcceptedDelegation,
       });
+      // fork:delegate-quota-refusal
+      if (!isRetryOfAcceptedDelegation) yield* forkDelegateQuota.refuse(target.modelSelection);
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,
@@ -5120,7 +5123,7 @@ const make = Effect.gen(function* () {
         );
     }),
   });
-});
+}).pipe(forkDelegateQuota.markFull);
 
 export const layer: Layer.Layer<
   OrchestratorMcpService,

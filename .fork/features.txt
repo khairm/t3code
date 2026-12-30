@@ -18,3 +18,8 @@ fork:codex-allowed-models apps/server/src/provider/forkCodexAllowedModels.ts
 fork:codex-allowed-models apps/server/src/provider/forkCodexAllowedModels.test.ts
 fork:codex-allowed-models apps/server/src/orchestration-v2/ProviderTurnStartService.ts
 fork:codex-allowed-models apps/server/src/mcp/OrchestratorMcpService.test.ts
+fork:delegate-quota-refusal apps/server/src/orchestration-v2/forkAccountUsage.ts
+fork:delegate-quota-refusal apps/server/src/orchestration-v2/forkDelegateQuota.ts
+fork:delegate-quota-refusal apps/server/src/orchestration-v2/forkDelegateQuota.test.ts
+fork:delegate-quota-refusal apps/server/src/orchestration-v2/ProviderTurnStartService.ts
+fork:delegate-quota-refusal apps/server/src/mcp/OrchestratorMcpService.ts
