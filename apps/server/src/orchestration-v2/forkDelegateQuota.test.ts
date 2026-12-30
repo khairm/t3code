@@ -1,7 +1,7 @@
 // fork:delegate-quota-refusal
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- rewrites the usage file between steps of the test clock
 import * as NodeFS from "node:fs";
-import { assert, it } from "@effect/vitest";
+import { assert, it, vi } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
@@ -39,6 +39,7 @@ import * as EventSink from "./EventSink.ts";
 import { readAccountLimits } from "./forkAccountUsage.ts";
 import * as forkDelegateQuota from "./forkDelegateQuota.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import { ProviderTurnStartError } from "./ProviderTurnStartService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
@@ -250,6 +251,7 @@ const makeParent = Effect.gen(function* () {
     usage,
     turns,
     orchestrator,
+    store: Context.get(context, ProjectionStore.ProjectionStoreV2),
     capabilities: service.capabilities(scopeOf(threadId)).pipe(Effect.provide(usage.layer)),
     cancel: (taskId: NodeId) =>
       service.cancelTask(scopeOf(threadId), { taskId, clientRequestId: "cancel" }),
@@ -297,10 +299,32 @@ it.effect("a waiting task stops with its follow-ups for good, and a cancelled on
     const cancelled = yield* delegate("cancelled");
     const cancelledStart = yield* park;
     const threadId = waiting.childThreadId!;
-    yield* send({ threadId, text: "agent's", ...agent });
     yield* send({ threadId, text: "typed", ...user });
     yield* parent.cancel(cancelled.taskId);
     yield* Fiber.join(cancelledStart);
+
+    const { store, orchestrator } = parent;
+    const typed = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!.id;
+    const land = Effect.all([
+      orchestrator.dispatch({
+        type: "queued-run.edit",
+        commandId: CommandId.make("edit"),
+        threadId,
+        runId: typed,
+        text: "edited",
+      }),
+      send({ threadId, text: "agent's", ...agent }),
+    ]).pipe(Effect.orDie);
+    const read = store.getThreadRecords;
+    let landed = false;
+    // An edit and a follow-up land right after the stop has read the queue.
+    vi.spyOn(store, "getThreadRecords").mockImplementation((id, fields, filter) =>
+      Effect.tap(read(id, fields, filter), () => {
+        if (landed || fields.join() !== "attempts,nodes,messages") return Effect.void;
+        landed = true;
+        return land;
+      }),
+    );
 
     usage.write(full);
     yield* TestClock.adjust("15 seconds");
@@ -308,7 +332,7 @@ it.effect("a waiting task stops with its follow-ups for good, and a cancelled on
     yield* parent.work;
     const stopped = {
       runs: "failed,cancelled,cancelled",
-      items: ["waiting", STOPPED, "agent's", "typed"],
+      items: ["waiting", STOPPED, "edited", "agent's"],
     };
     assert.deepEqual(yield* chat(threadId), stopped);
     assert.deepEqual(yield* parent.told(waiting.taskId), ["failed", STOPPED]);
@@ -363,9 +387,27 @@ it.effect.each(["background", "child result"] as const)(
     }),
 );
 
-it.effect.each(["first", "second"] as const)(
-  "after 5 minutes of T3's own hold, the %s wait ends and the provider answers",
-  (wait) =>
+it.effect("T3's own compaction of a finished task on a full account stops for good", () =>
+  Effect.gen(function* () {
+    const { usage, delegate, untilRunning, send, endTurn, chat, work } = yield* makeParent;
+    const threadId = (yield* untilRunning(delegate("task"))).childThreadId!;
+    yield* endTurn(threadId);
+    usage.write(full);
+    yield* send({ threadId, text: "/compact", ...wake });
+    yield* work;
+    const { runs, items } = yield* chat(threadId);
+    assert.deepEqual([runs, items.at(-1)], ["completed,failed", STOPPED]);
+  }),
+);
+
+it.effect.each([
+  { wait: "first", state: "still held", ends: "queue,provider" },
+  { wait: "second", state: "still held", ends: "queue,provider" },
+  { wait: "first", state: "full", ends: "queue,stop" },
+  { wait: "first", state: "free", ends: "queue" },
+] as const)(
+  "after 5 minutes of T3's own hold, the $wait wait of an account $state ends as $ends",
+  ({ wait, state, ends }) =>
     Effect.gen(function* () {
       const usage = yield* makeUsage;
       let blocks: Array<[ProviderInstanceId, string | null]> = [[instanceId, "another model"]];
@@ -380,10 +422,14 @@ it.effect.each(["first", "second"] as const)(
         finish: () => Effect.void,
       });
       const starts: Array<string> = [];
-      const unused = undefined as never;
+      const getTurnStartContext = () =>
+        Effect.andThen(
+          Effect.sync(() => starts.push("stop")),
+          Effect.never,
+        );
       const start = forkDelegateQuota.stopFull(
-        unused,
-        unused,
+        { getTurnStartContext, getThreadRecords: () => Effect.never },
+        undefined as never,
         () => Effect.die("stopped"),
         ({ threadId, runId, launchSlot }) =>
           Effect.gen(function* () {
@@ -399,7 +445,7 @@ it.effect.each(["first", "second"] as const)(
             ),
           ),
       );
-      const started = yield* start({
+      yield* start({
         threadId: ThreadId.make("thread"),
         runId: RunId.make("run"),
         launchSlot: { capacity: 1, release: Effect.void },
@@ -408,9 +454,10 @@ it.effect.each(["first", "second"] as const)(
       blocks = [[instanceId, model]];
       yield* TestClock.adjust("5 minutes");
       assert.deepEqual(starts, ["queue"]);
+      if (state === "full") usage.write(full);
+      if (state === "free") blocks = [];
       yield* TestClock.adjust("15 seconds");
-      yield* Fiber.join(started);
-      assert.deepEqual(starts, ["queue", "provider"]);
+      assert.equal(starts.join(), ends);
     }),
 );
 
@@ -439,8 +486,10 @@ it.effect(
       assert.equal(yield* ask("fable-only", "claude-fable-5-2"), "full");
       assert.equal(yield* ask("codex-codex"), "free");
       assert.equal(yield* ask("codex-codex2"), "full");
-      usage.write(full, account({ slug: "no-cut-off", limit_pct: undefined }));
-      assert.equal(yield* ask("t2"), "unknown");
+      for (const limit_pct of [undefined, 0, 101]) {
+        usage.write(full, account({ slug: "malformed", limit_pct }));
+        assert.equal(yield* ask("t2"), "unknown");
+      }
       usage.write(full);
       yield* TestClock.adjust("946 seconds");
       assert.equal(yield* ask("t2"), "unknown");

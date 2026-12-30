@@ -25,7 +25,9 @@ const decodeUsage = Schema.decodeUnknownEffect(
         Schema.Struct({
           slug: Schema.String,
           type: Schema.Literals(["claude", "codex"]),
-          limit_pct: Schema.Finite,
+          limit_pct: Schema.Finite.check(
+            Schema.isBetween({ minimum: 0, exclusiveMinimum: true, maximum: 100 }),
+          ),
           last_success: Time,
           five_pct: Percent,
           five_resets_at: Time,

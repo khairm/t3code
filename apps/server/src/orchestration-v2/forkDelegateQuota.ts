@@ -1,8 +1,10 @@
 // fork:delegate-quota-refusal
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type {
-  OrchestrationV2DomainEvent,
-  OrchestrationV2TurnItem,
+import {
+  idleCompactionOf,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -10,6 +12,7 @@ import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Struct from "effect/Struct";
 import type { OrchestratorMcpService } from "../mcp/OrchestratorMcpService.ts";
 import type { DelegateLaunches } from "./DelegateLaunches.ts";
@@ -20,6 +23,7 @@ import type { ProviderTurnStartServiceV2Shape } from "./ProviderTurnStartService
 type Launches = DelegateLaunches["Service"];
 type McpService = OrchestratorMcpService["Service"];
 type Start = ProviderTurnStartServiceV2Shape["start"];
+type Store = Pick<ProjectionStoreV2Shape, "getTurnStartContext" | "getThreadRecords">;
 type StartContext = Effect.Success<ReturnType<ProjectionStoreV2Shape["getTurnStartContext"]>>;
 
 const CHECK_MS = 15_000;
@@ -78,7 +82,7 @@ export const guard = (launches: Launches): Launches => ({
   acquire: (...args) => {
     const [instanceId, , , , model] = args;
     const watch = Effect.gen(function* () {
-      for (let held = 0; held < LONG_LIMIT_MS / CHECK_MS;) {
+      for (let held = 0; ;) {
         const limitOf = yield* readAccountLimits;
         if (!limitOf) return yield* Effect.never;
         const { until } = limitOf(instanceId, model);
@@ -86,10 +90,10 @@ export const guard = (launches: Launches): Launches => ({
         const blocked = (yield* launches.quotaBlocks).some(
           ([id, only]) => id === instanceId && (only === null || only === model),
         );
-        held = blocked ? held + 1 : 0;
+        if (!blocked) held = 0;
+        else if (held++ >= LONG_LIMIT_MS / CHECK_MS) return yield* Effect.die(new LeaveQueue({}));
         yield* Effect.sleep(CHECK_MS);
       }
-      return yield* Effect.die(new LeaveQueue({}));
     });
     const orLeave = <A, E, R>(wait: Effect.Effect<A, E, R>) => Effect.raceFirst(watch, wait);
     return orLeave(launches.acquire(...args)).pipe(
@@ -100,11 +104,29 @@ export const guard = (launches: Launches): Launches => ({
 
 /** Someone asked for this; T3 did not write it to wake or resume a task. */
 const isRequest = (message: StartContext["messages"][number] | undefined) =>
-  message !== undefined && !["server", "provider"].includes(message.creationSource);
+  message !== undefined &&
+  (!["server", "provider"].includes(message.creationSource) ||
+    // T3's own /compact of a finished task leaves nothing to resume.
+    idleCompactionOf(message) !== undefined);
+
+const readQueue = Effect.fnUntraced(function* (store: Store, threadId: ThreadId) {
+  const { runs } = yield* store.getThreadRecords(threadId, ["runs"], { runStatuses: ["queued"] });
+  const queue = yield* store.getThreadRecords(threadId, ["attempts", "nodes", "messages"], {
+    attemptIds: runs.flatMap(({ activeAttemptId }) => activeAttemptId ?? []),
+    nodeIds: runs.flatMap(({ rootNodeId }) => rootNodeId ?? []),
+    messageIds: runs.map(({ userMessageId }) => userMessageId),
+  });
+  return runs.map((queued) => ({
+    queued,
+    queuedAttempt: queue.attempts.find(({ id }) => id === queued.activeAttemptId)!,
+    node: queue.nodes.find(({ id }) => id === queued.rootNodeId)!,
+    message: queue.messages.find(({ id }) => id === queued.userMessageId),
+  }));
+});
 
 /** The write that stops a start, or nothing when the provider should answer it instead. */
 const stopWrite = Effect.fnUntraced(function* (
-  store: Pick<ProjectionStoreV2Shape, "getTurnStartContext" | "getThreadRecords">,
+  store: Store,
   ids: IdAllocator.IdAllocatorV2["Service"],
   { threadId, runId }: Parameters<Start>[0],
   until: number,
@@ -116,18 +138,7 @@ const stopWrite = Effect.fnUntraced(function* (
   const asked = context.messages.find(({ id }) => id === run?.userMessageId);
   // A wake Claude began by itself only reads what its session already holds.
   if (!run || !rootNode || !attempt || !asked || asked.creationSource === "provider") return;
-  const { runs } = yield* store.getThreadRecords(threadId, ["runs"], { runStatuses: ["queued"] });
-  const queue = yield* store.getThreadRecords(threadId, ["attempts", "nodes", "messages"], {
-    attemptIds: runs.flatMap(({ activeAttemptId }) => activeAttemptId ?? []),
-    nodeIds: runs.flatMap(({ rootNodeId }) => rootNodeId ?? []),
-    messageIds: runs.map(({ userMessageId }) => userMessageId),
-  });
-  const waiting = runs.map((queued) => ({
-    queued,
-    queuedAttempt: queue.attempts.find(({ id }) => id === queued.activeAttemptId)!,
-    node: queue.nodes.find(({ id }) => id === queued.rootNodeId)!,
-    message: queue.messages.find(({ id }) => id === queued.userMessageId),
-  }));
+  const waiting = yield* readQueue(store, threadId);
   const resumes = !isRequest(asked) || !waiting.every(({ message }) => isRequest(message));
   const now = yield* DateTime.now;
   const settled = { status: "cancelled" as const, completedAt: now };
@@ -202,6 +213,11 @@ const stopWrite = Effect.fnUntraced(function* (
         resetAt: resumes ? iso(until) : null,
       }),
     },
+    // A message that landed, changed or left since the read would be lost or brought back.
+    beforeWrite: readQueue(store, threadId).pipe(
+      Effect.map((latest) => Equal.equals(latest, waiting)),
+      Effect.orDie,
+    ),
     additionalEvents: yield* Effect.forEach(updates, (update) =>
       Effect.map(ids.allocate.event({ threadId }), (id): OrchestrationV2DomainEvent => ({
         ...update,
@@ -217,9 +233,9 @@ type StopWrite = NonNullable<Effect.Success<ReturnType<typeof stopWrite>>>;
 
 export const stopFull =
   <E>(
-    store: Parameters<typeof stopWrite>[0],
+    store: Store,
     ids: Parameters<typeof stopWrite>[1],
-    writeBeforeStart: (input: StopWrite) => Effect.Effect<unknown, E>,
+    writeBeforeStart: (input: StopWrite) => Effect.Effect<string, E>,
     start: Start,
   ): Start =>
   (input) =>
@@ -228,10 +244,13 @@ export const stopFull =
         Effect.fnUntraced(function* (error) {
           if (!(error.cause instanceof LeaveQueue)) return yield* error;
           const { until } = error.cause;
-          const stop = until === undefined ? undefined : yield* stopWrite(store, ids, input, until);
-          if (stop) yield* Effect.orDie(writeBeforeStart(stop));
+          while (until !== undefined) {
+            const stop = yield* stopWrite(store, ids, input, until);
+            if (!stop) break;
+            if ((yield* Effect.orDie(writeBeforeStart(stop))) !== "unused") return;
+          }
           // Skips the queue, so the provider answers and T3's own limit handling applies.
-          else yield* start({ ...input, launchSlot: undefined });
+          yield* start({ ...input, launchSlot: undefined });
         }),
       ),
     );
