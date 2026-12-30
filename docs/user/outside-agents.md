@@ -32,6 +32,7 @@ The first time an outside agent connects, approve its sign-in page (via your T3 
 - **Read only**: Inspect projects, threads, providers, and models.
 - **Supervised → Full access**: Also launch, message, and stop threads up to the granted permission mode. Managing [workflow runs](./workflows.md) or using approval-skipping agent modes requires **Full access** (or your policy's maximum mode).
 - New OAuth sign-ins last **10 years** unless revoked in **Settings → Sharing & access**. Sign-ins made before this change keep their original expiry. <!-- fork:mcp-oauth-session-ttl -->
+- An outside agent signed in by OAuth (Claude Code or Codex in a terminal, ChatGPT) has no thread and no sender, so `t3_thread_list` gives it up to 100 rows per page when it asks for a high `limit` (default 10), as on 0.1.17; agents inside a T3 chat, here or through a link, get pages cut to about 30 KB. <!-- fork:mcp-machine-thread-list-unpaged -->
 
 ## Available tools and limits
 
@@ -41,7 +42,6 @@ Tools that act as a running T3 thread (`delegate_task`, `create_threads`, `reque
 - T3 Code can't wake an outside agent when a run ends. The launch reply tells the agent how to wait for the run and any work it delegated. If you only want the thread started, or want the agent to stop waiting after a set time, say so.
 - If a launch reply is lost, call `t3_thread_list` from the same session with the original `clientRequestId`, project and environment. Use `allProjects: true` for Scratch. An empty list can mean the launch is still in flight. Retrying `t3_thread_launch` can start work if the first request never arrived.
 - Pass `projectId` or `threadId` explicitly (or `allProjects: true` on `t3_thread_list`).
-- An outside agent signed in by OAuth (Claude Code or Codex in a terminal, ChatGPT) has no thread and no sender, so `t3_thread_list` gives it up to 100 rows per page when it asks for a high `limit` (default 10), as on 0.1.17; agents inside a T3 chat, here or through a link, get pages cut to about 30 KB. <!-- fork:mcp-machine-thread-list-unpaged -->
 - **MCP Events (`io.modelcontextprotocol/events`)**: Bots can poll, stream, or subscribe via HTTPS webhooks (up to 1-hour leases; latest 1,000 milestones buffered in memory) for turn, approval, guest, PR watch, and workflow events. For local webhook testing, set `T3CODE_MCP_WEBHOOK_ALLOWED_HOSTS=localhost,127.0.0.1` on the server.
 
 ## Host scripts (`t3 thread`)
