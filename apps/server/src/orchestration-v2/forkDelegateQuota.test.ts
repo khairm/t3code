@@ -39,7 +39,6 @@ import * as EventSink from "./EventSink.ts";
 import { readAccountLimits } from "./forkAccountUsage.ts";
 import * as forkDelegateQuota from "./forkDelegateQuota.ts";
 import * as Orchestrator from "./Orchestrator.ts";
-import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import { ProviderTurnStartError } from "./ProviderTurnStartService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
@@ -228,9 +227,17 @@ const makeParent = Effect.gen(function* () {
     yield* Deferred.await(parked);
     return start;
   });
-  const told = Effect.fnUntraced(function* (taskId: NodeId) {
-    const { status, summary } = yield* service.taskStatus(scopeOf(threadId), taskId);
-    return [status, summary];
+  /** Runs `action` until the parent hears that the task failed, and returns what it hears. */
+  const untilTold = Effect.fnUntraced(function* <E, R>(
+    taskId: NodeId,
+    action: Effect.Effect<unknown, E, R>,
+  ) {
+    yield* during(
+      action,
+      ({ type, payload }) =>
+        type === "subagent.updated" && payload.id === taskId && payload.status === "failed",
+    );
+    return (yield* service.taskStatus(scopeOf(threadId), taskId)).summary;
   });
 
   yield* orchestrator.dispatch({
@@ -251,7 +258,7 @@ const makeParent = Effect.gen(function* () {
     usage,
     turns,
     orchestrator,
-    store: Context.get(context, ProjectionStore.ProjectionStoreV2),
+    eventSink,
     capabilities: service.capabilities(scopeOf(threadId)).pipe(Effect.provide(usage.layer)),
     cancel: (taskId: NodeId) =>
       service.cancelTask(scopeOf(threadId), { taskId, clientRequestId: "cancel" }),
@@ -262,7 +269,7 @@ const makeParent = Effect.gen(function* () {
     endTurn,
     chat,
     park,
-    told,
+    untilTold,
   };
 });
 
@@ -282,66 +289,72 @@ it.effect("a full account is listed and refused, while a replay still returns it
   }),
 );
 
-it.effect("a waiting task stops with its follow-ups for good, and a cancelled one is left", () =>
-  Effect.gen(function* () {
-    const { usage, delegate, untilRunning, send, endTurn, chat, park, ...parent } =
-      yield* makeParent;
-    const limited = yield* untilRunning(delegate("limited"));
-    yield* endTurn(limited.childThreadId!, {
-      class: "usage_limit",
-      message: "Claude usage limit reached.",
-      code: null,
-      retryable: null,
-      resetAt: RESET,
-    });
-    const waiting = yield* delegate("waiting");
-    const start = yield* park;
-    const cancelled = yield* delegate("cancelled");
-    const cancelledStart = yield* park;
-    const threadId = waiting.childThreadId!;
-    yield* send({ threadId, text: "typed", ...user });
-    yield* parent.cancel(cancelled.taskId);
-    yield* Fiber.join(cancelledStart);
+it.effect.each(["edit", "follow-up"] as const)(
+  "a waiting task stops for good with its follow-ups, with one %s still being saved",
+  (kind) =>
+    Effect.gen(function* () {
+      const { usage, delegate, untilRunning, send, endTurn, chat, park, ...parent } =
+        yield* makeParent;
+      const limited = yield* untilRunning(delegate("limited"));
+      yield* endTurn(limited.childThreadId!, {
+        class: "usage_limit",
+        message: "Claude usage limit reached.",
+        code: null,
+        retryable: null,
+        resetAt: RESET,
+      });
+      const waiting = yield* delegate("waiting");
+      const start = yield* park;
+      const cancelled = yield* delegate("cancelled");
+      const cancelledStart = yield* park;
+      const threadId = waiting.childThreadId!;
+      yield* send({ threadId, text: "typed", ...user });
+      yield* parent.cancel(cancelled.taskId);
+      yield* Fiber.join(cancelledStart);
 
-    const { store, orchestrator } = parent;
-    const typed = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!.id;
-    const land = Effect.all([
-      orchestrator.dispatch({
-        type: "queued-run.edit",
-        commandId: CommandId.make("edit"),
-        threadId,
-        runId: typed,
-        text: "edited",
-      }),
-      send({ threadId, text: "agent's", ...agent }),
-    ]).pipe(Effect.orDie);
-    const read = store.getThreadRecords;
-    let landed = false;
-    // An edit and a follow-up land right after the stop has read the queue.
-    vi.spyOn(store, "getThreadRecords").mockImplementation((id, fields, filter) =>
-      Effect.tap(read(id, fields, filter), () => {
-        if (landed || fields.join() !== "attempts,nodes,messages") return Effect.void;
-        landed = true;
-        return land;
-      }),
-    );
+      const { orchestrator, eventSink } = parent;
+      const typed = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+      const command =
+        kind === "edit"
+          ? orchestrator.dispatch({
+              type: "queued-run.edit",
+              commandId: CommandId.make("edit"),
+              threadId,
+              runId: typed.id,
+              text: "edited",
+            })
+          : send({ threadId, text: "agent's", ...agent });
+      const prepared = yield* Deferred.make<void>();
+      const save = yield* Deferred.make<void>();
+      const commit = eventSink.commitCommand;
+      vi.spyOn(eventSink, "commitCommand").mockImplementationOnce((input) =>
+        Deferred.succeed(prepared, undefined).pipe(
+          Effect.andThen(Deferred.await(save)),
+          Effect.andThen(commit(input)),
+        ),
+      );
+      const saved = yield* command.pipe(Effect.forkScoped);
+      yield* Deferred.await(prepared);
+      usage.write(full);
+      yield* TestClock.adjust("15 seconds");
+      assert.equal((yield* chat(threadId)).runs, "starting,queued");
+      const release = Deferred.succeed(save, undefined);
+      const told = yield* parent.untilTold(
+        waiting.taskId,
+        Effect.andThen(release, Fiber.joinAll([saved, start])),
+      );
+      const stopped = {
+        runs: kind === "edit" ? "failed,cancelled" : "failed,cancelled,cancelled",
+        items: ["waiting", STOPPED, ...(kind === "edit" ? ["edited"] : ["typed", "agent's"])],
+      };
+      assert.deepEqual(yield* chat(threadId), stopped);
+      assert.equal(told, STOPPED);
+      assert.deepEqual((yield* chat(cancelled.childThreadId!)).items, ["cancelled"]);
 
-    usage.write(full);
-    yield* TestClock.adjust("15 seconds");
-    yield* Fiber.join(start);
-    yield* parent.work;
-    const stopped = {
-      runs: "failed,cancelled,cancelled",
-      items: ["waiting", STOPPED, "edited", "agent's"],
-    };
-    assert.deepEqual(yield* chat(threadId), stopped);
-    assert.deepEqual(yield* parent.told(waiting.taskId), ["failed", STOPPED]);
-    assert.deepEqual((yield* chat(cancelled.childThreadId!)).items, ["cancelled"]);
-
-    // The task the provider limited resumes at the reset, so the stopped one had its chance.
-    yield* untilRunning(TestClock.adjust("20 minutes"));
-    assert.deepEqual(yield* chat(threadId), stopped);
-  }),
+      // The task the provider limited resumes at the reset, so the stopped one had its chance.
+      yield* untilRunning(TestClock.adjust("20 minutes"));
+      assert.deepEqual(yield* chat(threadId), stopped);
+    }),
 );
 
 it.effect.each(["background", "child result"] as const)(
@@ -371,9 +384,8 @@ it.effect.each(["background", "child result"] as const)(
         yield* send({ threadId, text: "result", messageId, delegatedCompletion, ...wake });
       }
       usage.write(full);
-      yield* parent.work;
-      if (kind === "child result")
-        assert.deepEqual(yield* parent.told(task.taskId), ["failed", RESUMES]);
+      if (kind === "background") yield* parent.work;
+      else assert.equal(yield* parent.untilTold(task.taskId, Effect.void), RESUMES);
       const ended = yield* chat(threadId);
       const text = ended.items[1]!;
       assert.include(text, kind === "background" ? "build finished" : "[completed]");
@@ -427,7 +439,7 @@ it.effect.each([
           Effect.sync(() => starts.push("stop")),
           Effect.never,
         );
-      const start = forkDelegateQuota.stopFull(
+      const start = yield* forkDelegateQuota.stopFull(
         { getTurnStartContext, getThreadRecords: () => Effect.never },
         undefined as never,
         () => Effect.die("stopped"),
@@ -458,7 +470,7 @@ it.effect.each([
       if (state === "free") blocks = [];
       yield* TestClock.adjust("15 seconds");
       assert.equal(starts.join(), ends);
-    }),
+    }).pipe(Effect.provide(forkDelegateQuota.layerThreadLock)),
 );
 
 it.effect(

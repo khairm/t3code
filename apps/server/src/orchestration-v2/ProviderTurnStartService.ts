@@ -4376,7 +4376,7 @@ export const layer: Layer.Layer<
         ),
     );
     return ProviderTurnStartServiceV2.of({
-      start: forkDelegateQuota.stopFull(
+      start: yield* forkDelegateQuota.stopFull(
         projectionStore,
         idAllocator,
         writeBeforeStart,
@@ -4445,4 +4445,4 @@ export const layer: Layer.Layer<
       ),
     });
   }),
-);
+).pipe(Layer.provide(forkDelegateQuota.layerThreadLock));
