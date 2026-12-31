@@ -18,3 +18,9 @@ fork:codex-allowed-models apps/server/src/provider/forkCodexAllowedModels.ts
 fork:codex-allowed-models apps/server/src/provider/forkCodexAllowedModels.test.ts
 fork:codex-allowed-models apps/server/src/orchestration-v2/ProviderTurnStartService.ts
 fork:codex-allowed-models apps/server/src/mcp/OrchestratorMcpService.test.ts
+compactSnoozedThreads packages/contracts/src/settings.ts
+compactSnoozedThreads apps/server/src/orchestration-v2/IdleCompaction.ts
+compactSnoozedThreads apps/server/src/orchestration-v2/IdleCompactionService.ts
+compactSnoozedThreads apps/server/src/orchestration-v2/IdleCompaction.test.ts
+compactSnoozedThreads apps/server/src/orchestration-v2/Orchestrator.ts
+compactSnoozedThreads apps/server/src/policy/fixtures/current.json
