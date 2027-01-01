@@ -36,7 +36,7 @@ export const makeDeletionCascade = <E>(
       effect.pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
   );
 
-  const liveDeletionCascadeIds = Effect.fn("Orchestrator.liveDeletionCascadeIds")(function* (
+  const liveNestedThreadIds = Effect.fn("Orchestrator.liveNestedThreadIds")(function* (
     threadId: ThreadId,
   ) {
     const sideChatIds = yield* liveSideChatIds(threadId);
@@ -54,7 +54,7 @@ export const makeDeletionCascade = <E>(
     }
     return queue.slice(1);
   });
-  return { liveSideChatIds, liveDeletionCascadeIds };
+  return { liveSideChatIds, liveNestedThreadIds };
 };
 
 export type PurgeableThreads = (

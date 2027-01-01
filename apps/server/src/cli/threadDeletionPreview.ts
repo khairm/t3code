@@ -145,7 +145,7 @@ const run = Effect.fn("cli.thread.deletionPreview")(function* (flags: Flags) {
     return yield* Effect.die("ProjectionMaintenance did not hand over its purge check.");
   }
   const projectionStore = Context.get(services, ProjectionStore.ProjectionStoreV2);
-  const { liveDeletionCascadeIds } = makeDeletionCascade(projectionStore, ThreadReadError);
+  const { liveNestedThreadIds } = makeDeletionCascade(projectionStore, ThreadReadError);
   const deletedAt = (threadId: ThreadId) =>
     projectionStore.findThread(threadId).pipe(Effect.map((thread) => thread?.deletedAt));
 
@@ -153,7 +153,7 @@ const run = Effect.fn("cli.thread.deletionPreview")(function* (flags: Flags) {
     const answers: Record<string, ReadonlyArray<ThreadId> | null> = Object.create(null);
     for (const threadId of threadIds) {
       answers[threadId] =
-        (yield* deletedAt(threadId)) === null ? yield* liveDeletionCascadeIds(threadId) : null;
+        (yield* deletedAt(threadId)) === null ? yield* liveNestedThreadIds(threadId) : null;
     }
     return answers;
   });

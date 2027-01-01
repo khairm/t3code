@@ -2622,7 +2622,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
    * ones too. Found by lineage, not the parent's subagent records, which a provider can report
    * after the child. Parents come before their children.
    */
-  const { liveSideChatIds, liveDeletionCascadeIds } = makeDeletionCascade(
+  const { liveSideChatIds, liveNestedThreadIds } = makeDeletionCascade(
     projectionStore,
     OrchestratorProjectionError,
   );
